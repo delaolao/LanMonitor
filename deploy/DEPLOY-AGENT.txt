@@ -1,0 +1,102 @@
+wpscloudkit 部署说明（Windows）
+=====================================
+
+文件清单
+  wpscloudkit.exe        Agent 主程序（Native AOT，免 .NET 运行时）
+  e_sqlite3.dll          SQLite 原生库
+  install.ps1            安装脚本（复制文件、写配置、注册并启动服务）
+  install.cmd            install.ps1 的包装脚本（自动绕过 PowerShell 执行策略限制）
+  uninstall.ps1          卸载脚本（加 -Purge 同时删除数据目录）
+  uninstall.cmd          卸载脚本的包装脚本
+  agent.sample.json      配置样例（安装脚本会自动生成配置，通常无需手动修改）
+
+部署步骤（以管理员身份打开 PowerShell）
+  1. 解压到任意目录，例如 D:\wpscloudkit
+  2. cd D:\wpscloudkit
+  3. 执行（任选一种；参数说明见下文，<监控端IP> 与 <令牌> 换成实际值）：
+     a) PowerShell 中临时绕过执行策略后直接运行（多目录参数更方便）：
+        Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+        .\install.ps1 -ServerUrl "http://<监控端IP>:9527" -Token "<令牌>" -AgentId "PC-001" -AllowedRoots "C:\Users"
+     b) 或直接运行包装脚本（内部已用 -ExecutionPolicy Bypass 调起 install.ps1）：
+        .\install.cmd -ServerUrl "http://<监控端IP>:9527" -Token "<令牌>" -AgentId "PC-001" -AllowedRoots "C:\Users"
+     若提示脚本“未签名/禁止运行”，就是 PowerShell 执行策略拦截，用上面的方式 a 或 b 即可，
+     不要直接双击/运行未加绕过参数的 .\install.ps1。
+  4. 成功后服务名 wpscloudkit（默认；自动启动、失败自动重启）。
+
+更省事的方式（不用手抄令牌）
+  登录监控端网页（http://<监控端IP>:9527/）→ 打开“部署 Agent（Windows）”面板：
+    - 面板会显示当前配置的令牌（默认隐藏，可点“显示”），并自动填入当前访问地址；
+    - 填好 AgentId 和允许读取的目录后，可直接点“复制安装命令”；
+    - 或者点“下载一键部署脚本”得到 deploy-<AgentId>.ps1，把它拷到终端后，
+      以管理员身份运行：powershell -ExecutionPolicy Bypass -File .\deploy-<AgentId>.ps1
+      （脚本会自动从监控端下载 Agent 安装包、解压并调用 install.ps1 完成安装）。
+  一键部署脚本内嵌了令牌，请按敏感文件保管。
+
+参数说明
+  -ServerUrl（必填）
+      监控端地址，例如 http://192.168.3.160:9527；监控端端口默认 9527。
+
+  -Token（必填）
+      终端令牌，必须与监控端 server.json 中的配置一致，否则上报返回 401。
+      * 监控端用 SharedAgentToken：所有终端填同一个令牌；
+      * 监控端用 AgentTokens：填 AgentTokens 中该 AgentId 对应的令牌
+        （键名即 AgentId，区分大小写；要启用按终端令牌请把 SharedAgentToken 留空）。
+      令牌没有固定格式，由管理员自行生成，建议 32 位以上随机字符
+      （仅使用字母、数字、-、_）。PowerShell 生成示例：
+        $bytes = New-Object byte[] 32
+        [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+        [Convert]::ToBase64String($bytes).Replace('+','-').Replace('/','_').TrimEnd('=')
+      把生成结果同时写入监控端的 server.json（SharedAgentToken 或 AgentTokens）和这里的 -Token。
+      令牌以明文保存在 agent.json 与 server.json 中，请限制配置文件访问权限；
+      Token 通过 Authorization 头明文传输，跨网段使用请前置 HTTPS。
+
+  -AgentId（可选）
+      终端标识，省略时默认使用本机计算机名（$env:COMPUTERNAME，例如 DESKTOP-63C72T3）。
+      PC-001 只是示例，不是固定格式；同一监控端下必须唯一。
+      建议只使用字母、数字、-、_、.（如 PC-001、LAB-A01），不要用空格或中文。
+      监控端按 AgentId 区分终端：首次上报时凭有效令牌自动登记；
+      新建文件请求的 agentId 就是该值。后续修改 AgentId 会显示为新终端，旧数据保留在原 ID 下。
+
+  -AllowedRoots（可选，默认 "C:\Users"）
+      文件请求允许读取的根目录，可传多个：-AllowedRoots "C:\Users","D:\Docs"。
+      路径不在其中的请求会返回 path_outside_allowed_roots。
+
+  -ReportTimes（可选，默认 "08:00"）
+      每日固定上报时刻（本地时间 HH:mm），可多个；与 -ReportIntervalMinutes 周期上报同时生效，取最近时刻。
+
+  -ReportIntervalMinutes（可选，默认 5）
+      周期上报间隔（分钟）。Agent/服务启动后约 8 秒还会先自动采集并上报一次；
+      登录监控端后终端详情头部有“立即采集上报”按钮，可随时触发一次采集+上报。
+
+其他
+  - 配置写入 C:\ProgramData\wpscloudkit\agent.json，数据/日志在 C:\ProgramData\wpscloudkit\data
+  - 修改配置后需重启服务：Restart-Service wpscloudkit
+  - 安装后如需调整文件请求白名单、是否要求路径在访问历史中、历史回溯天数，
+    可在监控端网页登录后的终端详情 → “终端设置”里远程下发（Agent 需为支持远程设置的新版本，
+    轮询间隔内自动生效并持久化，无需重启服务；旧版 Agent 不支持）。
+  - 服务以 LocalSystem 运行时，Recent/浏览器历史会枚举本机所有用户配置目录（含各本地用户）；
+    前台“应用使用”由服务在活动交互会话中启动采样助手（--app-sampler）完成：每 5 秒采样、按分钟写入
+    数据目录的 session-inbox，服务约每 10 秒导入；通常 1 分钟内可在看板看到记录。锁屏/无人登录时无前台窗口。
+
+命名与安装目录（可选）
+  - 默认：服务名 wpscloudkit、显示名 wpscloudkit、进程/可执行文件名 wpscloudkit.exe、
+    安装目录 C:\Program Files\wpscloudkit、数据目录 C:\ProgramData\wpscloudkit。
+  - 可在安装时换成组织自己的中性命名（建议不要伪装成 Windows 系统组件，管理员仍能在服务和进程列表看到）：
+      .\install.ps1 -ServerUrl "..." -Token "..." -AgentId "PC-001" `
+        -ServiceName "EndpointSvc" -DisplayName "Endpoint Service" `
+        -ServiceDescription "Endpoint management service" `
+        -ExeFileName "EndpointSvc.exe" `
+        -InstallDir "C:\Program Files\EndpointSvc" -DataDir "C:\ProgramData\EndpointSvc"
+    - 任务管理器“详细信息”页的映像名来自 exe 文件名（改 -ExeFileName 即可）；
+      “进程”页的友好名称来自 exe 的产品元数据（FileDescription/ProductName），必须重新发布时一起改：
+      deploy\publish-agent.ps1 -ProductName "wpscloudkit" -CompanyName "wpscloudkit" -ExeDescription "wpscloudkit"
+    - 可执行文件属性里的产品名/公司/描述在重新发布时指定：
+      deploy\publish-agent.ps1 -ProductName "Endpoint Service" -CompanyName "YourOrg" -ExeDescription "Endpoint Service"
+    - 卸载改名后的服务时带相同参数：
+      .\uninstall.ps1 -ServiceName "EndpointSvc" -InstallDir "C:\Program Files\EndpointSvc" -DataDir "C:\ProgramData\EndpointSvc"
+  - 安装目录只保留运行时文件（exe、e_sqlite3.dll 等）；install.ps1 / uninstall 脚本 / README.txt / agent.sample.json
+    不再被复制到 Program Files，旧版本留下的这些文件会在升级安装时自动清理。
+  - 真正的配置在数据目录的 agent.json（默认 C:\ProgramData\wpscloudkit\agent.json），目录权限只有
+    SYSTEM 与 Administrators 可访问；Token 仍以明文保存在该文件中（受目录 ACL 保护）。
+  - 数据目录下 data\session-inbox 由 install.ps1 授予“已认证用户”修改权限，仅用于登录用户会话写入
+    前台应用采样记录；其余数据目录仍只有 SYSTEM/Administrators 可访问。

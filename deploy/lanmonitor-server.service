@@ -1,0 +1,22 @@
+[Unit]
+Description=LAN Monitor Server (Node.js)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=lanmonitor
+Group=lanmonitor
+WorkingDirectory=/opt/lanmonitor/server
+Environment=LANMONITOR_SERVER_CONFIG=/etc/lanmonitor/server.json
+ExecStart=/usr/bin/node /opt/lanmonitor/server/main.js
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/lanmonitor
+
+[Install]
+WantedBy=multi-user.target

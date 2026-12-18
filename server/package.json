@@ -1,0 +1,13 @@
+{
+  "name": "lan-monitor-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "LAN Monitor 监控端（Node.js，零第三方依赖）",
+  "engines": {
+    "node": ">=22.5"
+  },
+  "scripts": {
+    "start": "node main.js"
+  }
+}

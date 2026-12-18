@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="author" content="teacherGeng">
+  <meta name="theme-color" content="#0c1a11">
+  <title>局域网监控 · 监控端</title>
+  <script>
+    (function () {
+      try {
+        var mode = localStorage.getItem('lm_theme') || 'dark';
+        var dark = mode === 'system'
+          ? (!window.matchMedia || window.matchMedia('(prefers-color-scheme: dark)').matches)
+          : mode !== 'light';
+        document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+      } catch (e) {
+        document.documentElement.dataset.theme = 'dark';
+      }
+    })();
+  </script>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div id="login-view" class="login-wrap hidden">
+  <form id="login-form" class="card login">
+    <div class="login-brand">
+      <span class="logo-dot"></span>
+      <div>
+        <h1>局域网监控</h1>
+        <div class="muted small">监控端 · LAN MONITOR</div>
+      </div>
+    </div>
+    <label>管理员账号
+      <input id="login-user" autocomplete="username" value="admin">
+    </label>
+    <label>密码
+      <input id="login-pass" type="password" autocomplete="current-password">
+    </label>
+    <button type="submit" class="primary">登录</button>
+    <div id="login-info" class="muted small"></div>
+    <div id="login-error" class="error"></div>
+    <div class="login-download">
+      <a id="agent-download-login" class="download-link hidden" href="/api/public/agent-download" download>下载 Agent（Windows）</a>
+      <span class="muted small">下载后解压，以管理员身份运行 install.ps1 部署</span>
+    </div>
+    <div class="login-footer">
+      <div class="theme-switch" role="group" aria-label="主题切换">
+        <button type="button" data-theme-set="light">浅色</button>
+        <button type="button" data-theme-set="dark">深色</button>
+        <button type="button" data-theme-set="system">系统</button>
+      </div>
+      <div class="login-meta muted small">作者 teacherGeng · 版本 v0.1.0</div>
+    </div>
+  </form>
+</div>
+
+<div id="app-view" class="app-shell hidden">
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="logo-dot"></span>
+      <div>
+        <div class="brand-title">局域网监控</div>
+        <div class="brand-sub">LAN MONITOR</div>
+      </div>
+    </div>
+    <nav class="nav">
+    <button type="button" class="nav-item active" data-view="monitor">终端监控</button>
+    <button type="button" class="nav-item" data-view="deploy">部署 Agent</button>
+    <button type="button" class="nav-item" data-view="account">账户设置</button>
+    </nav>
+    <div class="sidebar-footer">
+      <div id="who" class="who muted small"></div>
+      <div class="sidebar-actions">
+        <button id="btn-refresh" type="button">刷新</button>
+        <button id="btn-logout" type="button">退出</button>
+      </div>
+      <div class="sidebar-meta muted small">作者 teacherGeng · 版本 v0.1.0</div>
+    </div>
+  </aside>
+
+  <div class="workspace">
+    <header class="topbar">
+      <div>
+        <h1 id="page-title">终端监控</h1>
+        <div id="page-subtitle" class="topbar-sub muted small">实时查看局域网内各终端的使用情况</div>
+      </div>
+      <div class="topbar-tools">
+        <div class="theme-switch" role="group" aria-label="主题切换">
+          <button type="button" data-theme-set="light">浅色</button>
+          <button type="button" data-theme-set="dark">深色</button>
+          <button type="button" data-theme-set="system">系统</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="content">
+      <section id="view-monitor" class="view">
+        <section id="overview" class="cards"></section>
+
+        <section class="panel" id="agents-panel">
+          <div class="panel-head">
+            <h2>终端列表</h2>
+            <div class="panel-tools">
+              <label class="check-inline"><input id="agents-active-only" type="checkbox"> 仅显示活跃终端（10 分钟内）</label>
+              <span class="muted small">点击「查看」进入终端详情</span>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>终端 ID</th>
+                  <th>状态</th>
+                  <th>最近上报</th>
+                  <th>最近活动</th>
+                  <th>文件</th>
+                  <th>网页</th>
+                  <th>应用</th>
+                  <th>待处理请求</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="agents-body"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="panel hidden" id="host-panel">
+          <div class="host-head">
+            <h2 id="host-title"></h2>
+            <button id="btn-sync-agent" type="button">立即采集上报</button>
+            <div class="tabs" id="tabs">
+              <div class="tab-group tab-group-status">
+                <div class="tab-group-title">
+                  <span class="group-dot"></span>终端状况
+                  <span class="muted small">采集数据（只读）</span>
+                </div>
+                <div class="tab-group-items">
+                  <button data-tab="files" class="tab active">文件访问</button>
+                  <button data-tab="web" class="tab">网页浏览</button>
+                  <button data-tab="apps" class="tab">应用使用</button>
+                </div>
+              </div>
+              <div class="tab-group tab-group-control">
+                <div class="tab-group-title">
+                  <span class="group-dot"></span>终端控制
+                  <span class="muted small">设置与请求</span>
+                </div>
+                <div class="tab-group-items">
+                  <button data-tab="settings" class="tab">终端设置</button>
+                  <button data-tab="requests" class="tab">文件请求</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div id="tab-toolbar" class="toolbar hidden">
+            <input id="search-input" placeholder="搜索路径 / URL / 标题...">
+            <button id="btn-search">搜索</button>
+            <span id="event-total" class="muted"></span>
+          </div>
+
+          <div id="tab-content"></div>
+        </section>
+      </section>
+
+      <section id="view-deploy" class="view hidden">
+        <section class="panel" id="deploy-panel">
+          <div class="panel-head">
+            <h2>部署 Agent（Windows）</h2>
+            <span class="muted small">令牌仅登录后可见</span>
+          </div>
+          <div id="deploy-body">
+            <p class="muted small">在终端以管理员身份执行安装命令，或下载一键部署脚本到终端运行。</p>
+            <div id="deploy-package-line" class="deploy-row">
+              <a id="deploy-package-link" class="download-link" href="/api/public/agent-download" download>下载 Agent 安装包</a>
+              <span id="deploy-package-info" class="muted small"></span>
+            </div>
+            <div class="deploy-grid">
+              <label>监控端地址
+                <input id="deploy-server-url" placeholder="http://192.168.3.160:9527" autocomplete="off" spellcheck="false">
+              </label>
+              <label>终端标识 AgentId（留空 = 计算机名）
+                <input id="deploy-agent-id" placeholder="留空 = 使用计算机名" autocomplete="off" spellcheck="false">
+              </label>
+              <label>令牌 Token
+                <div class="token-row">
+                  <input id="deploy-token" type="password" autocomplete="off" spellcheck="false">
+                  <button id="btn-toggle-token" type="button">显示</button>
+                </div>
+              </label>
+              <label>允许读取的根目录（多个用英文逗号分隔）
+                <input id="deploy-allowed-roots" value="C:\Users" autocomplete="off" spellcheck="false">
+              </label>
+              <label id="deploy-token-picker-wrap" class="hidden">选择令牌
+                <select id="deploy-token-picker"></select>
+              </label>
+            </div>
+            <details class="deploy-advanced">
+              <summary>高级选项（命名 / 目录，可选）</summary>
+              <div class="deploy-grid">
+                <label>服务名 ServiceName
+                  <input id="deploy-service-name" placeholder="wpscloudkit" autocomplete="off" spellcheck="false">
+                </label>
+                <label>服务显示名 DisplayName
+                  <input id="deploy-display-name" placeholder="wpscloudkit" autocomplete="off" spellcheck="false">
+                </label>
+                <label>服务描述 ServiceDescription
+                  <input id="deploy-service-description" placeholder="wpscloudkit" autocomplete="off" spellcheck="false">
+                </label>
+                <label>进程文件名 ExeFileName
+                  <input id="deploy-exe-file-name" placeholder="wpscloudkit.exe" autocomplete="off" spellcheck="false">
+                </label>
+                <label>安装目录 InstallDir
+                  <input id="deploy-install-dir" placeholder="C:\Program Files\wpscloudkit" autocomplete="off" spellcheck="false">
+                </label>
+                <label>数据目录 DataDir
+                  <input id="deploy-data-dir" placeholder="C:\ProgramData\wpscloudkit" autocomplete="off" spellcheck="false">
+                </label>
+              </div>
+            </details>
+            <div class="toolbar">
+              <button id="btn-deploy-copy" type="button" class="primary">复制安装命令</button>
+              <button id="btn-deploy-script" type="button">下载一键部署脚本</button>
+              <span id="deploy-msg" class="muted"></span>
+            </div>
+            <pre id="deploy-command" class="deploy-command"></pre>
+          </div>
+        </section>
+      </section>
+
+      <section id="view-account" class="view hidden">
+        <section class="panel" id="account-panel">
+          <div class="panel-head">
+            <h2>管理员账号与密码</h2>
+            <span class="muted small">修改后需要重新登录</span>
+          </div>
+          <form id="account-form" class="settings-form">
+            <div id="account-current" class="account-current muted small"></div>
+            <label>当前密码（必填，用于验证身份）
+              <input id="account-current-password" type="password" autocomplete="current-password" required>
+            </label>
+            <label>新账号（留空则保持不变）
+              <input id="account-new-username" autocomplete="off" spellcheck="false" maxlength="64" placeholder="admin">
+            </label>
+            <label>新密码（至少 8 位，留空则保持不变）
+              <input id="account-new-password" type="password" autocomplete="new-password" maxlength="128">
+            </label>
+            <label>确认新密码
+              <input id="account-confirm-password" type="password" autocomplete="new-password" maxlength="128">
+            </label>
+            <div class="toolbar">
+              <button type="submit" class="primary">保存账号</button>
+              <button type="button" id="btn-account-reset">清空输入</button>
+              <span id="account-msg" class="muted"></span>
+            </div>
+            <div class="muted small">
+              账号与密码保存在服务端数据库，密码使用 scrypt 加盐哈希；修改会清除所有登录会话。
+              如需恢复为 server.json 中的默认账号密码，可删除数据库 server_meta 表中的 admin_credential 记录后重启服务。
+            </div>
+          </form>
+        </section>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <div id="modal" class="modal hidden">
+    <div class="modal-box">
+      <div class="modal-head">
+        <span id="modal-title"></span>
+        <button id="modal-close">关闭</button>
+      </div>
+      <pre id="modal-body"></pre>
+    </div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,28 @@
+{
+  "Agent": {
+    "ServerUrl": "http://127.0.0.1:9527",
+    "AgentId": "",
+    "Token": "CHANGE_ME",
+    "DataDir": "",
+    "ReportTimes": [ "08:00" ],
+    "ReportIntervalMinutes": 5,
+    "CollectIntervalMinutes": 15,
+    "CollectionWindowHours": 24,
+    "RetentionHours": 72,
+    "EnableFileCollector": true,
+    "EnableWebCollector": true,
+    "EnableAppCollector": true,
+    "WindowTitleMaxLength": 200,
+    "FileRequests": {
+      "Enabled": true,
+      "PollIntervalSeconds": 10,
+      "RequirePathInHistory": true,
+      "HistoryLookbackDays": 7,
+      "MaxFileSizeBytes": 52428800,
+      "MaxPreviewBytes": 65536,
+      "ChunkSizeBytes": 1048576,
+      "AllowedRoots": [ "C:\\Users" ],
+      "BlockedPatterns": []
+    }
+  }
+}

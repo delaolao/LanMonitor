@@ -1,0 +1,17 @@
+{
+  "Server": {
+    "ListenUrl": "http://0.0.0.0:9527",
+    "AdminUser": "admin",
+    "AdminPassword": "CHANGE_ME_ADMIN_PASSWORD",
+    "SharedAgentToken": "CHANGE_ME_AGENT_TOKEN",
+    "AgentPackagePath": "",
+    "AgentTokens": {
+      "PC-001": "CHANGE_ME_PC001_TOKEN"
+    },
+    "DatabasePath": "",
+    "SessionHours": 12,
+    "MaxFileSizeBytes": 52428800,
+    "MaxChunkBytes": 4194304,
+    "MaxReportBytes": 16777216
+  }
+}
