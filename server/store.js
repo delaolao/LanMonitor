@@ -127,6 +127,27 @@ CREATE TABLE IF NOT EXISTS server_meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS wechat_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent_id TEXT NOT NULL,
+    account_wxid TEXT NOT NULL DEFAULT '',
+    chat_id TEXT NOT NULL,
+    chat_name TEXT NOT NULL DEFAULT '',
+    sender_wxid TEXT NOT NULL DEFAULT '',
+    sender_name TEXT NOT NULL DEFAULT '',
+    direction TEXT NOT NULL DEFAULT '',
+    msg_type INTEGER NOT NULL DEFAULT 1,
+    content TEXT NOT NULL,
+    sent_at TEXT NOT NULL,
+    msg_uid TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(agent_id, msg_uid)
+);
+CREATE INDEX IF NOT EXISTS ix_wechat_agent_time
+    ON wechat_messages(agent_id, sent_at);
+CREATE INDEX IF NOT EXISTS ix_wechat_agent_chat
+    ON wechat_messages(agent_id, chat_id, sent_at);
 `;
 
 const REQUEST_SELECT = `
@@ -139,6 +160,10 @@ const REQUEST_SELECT = `
 
 export function isoNow(date = new Date()) {
   return date.toISOString().replace(/\.(\d{3})Z$/, '.$10000Z');
+}
+
+function escapeLike(value) {
+  return String(value ?? '').replace(/[\\%_]/g, (c) => '\\' + c);
 }
 
 function mapRequest(row) {
@@ -318,7 +343,8 @@ export class Store {
 
   getOverview() {
     const db = this.db;
-    const count = (sql) => db.prepare(sql).get().c;
+    const count = (sql, ...params) => db.prepare(sql).get(...params).c;
+    const activeSince = isoNow(new Date(Date.now() - 10 * 60 * 1000));
     const recentReports = db
       .prepare(
         `SELECT id, agent_id AS agentId, batch_id AS batchId, window_start AS windowStart,
@@ -332,10 +358,16 @@ export class Store {
 
     return {
       agents: count('SELECT COUNT(*) AS c FROM agents'),
+      activeAgents: count('SELECT COUNT(*) AS c FROM agents WHERE last_seen >= ?', activeSince),
       reports: count('SELECT COUNT(*) AS c FROM reports'),
       fileEvents: count('SELECT COUNT(*) AS c FROM file_events'),
       webEvents: count('SELECT COUNT(*) AS c FROM web_events'),
       appUsage: count('SELECT COUNT(*) AS c FROM app_usage'),
+      wechatMessages: count('SELECT COUNT(*) AS c FROM wechat_messages'),
+      wechatChats: count(
+        'SELECT COUNT(*) AS c FROM (SELECT 1 FROM wechat_messages GROUP BY agent_id, chat_id)',
+      ),
+      wechatAgents: count('SELECT COUNT(DISTINCT agent_id) AS c FROM wechat_messages'),
       pendingRequests: count("SELECT COUNT(*) AS c FROM file_requests WHERE status = 'pending'"),
       recentReports,
     };
@@ -357,6 +389,8 @@ export class Store {
                 (SELECT COUNT(*) FROM file_events f WHERE f.agent_id = a.agent_id) AS files,
                 (SELECT COUNT(*) FROM web_events w WHERE w.agent_id = a.agent_id) AS web,
                 (SELECT COUNT(*) FROM app_usage u WHERE u.agent_id = a.agent_id) AS apps,
+                (SELECT COUNT(*) FROM wechat_messages m WHERE m.agent_id = a.agent_id) AS wechat,
+                (SELECT COUNT(DISTINCT m.chat_id) FROM wechat_messages m WHERE m.agent_id = a.agent_id) AS wechatChats,
                 (SELECT COUNT(*) FROM file_requests r WHERE r.agent_id = a.agent_id AND r.status = 'pending') AS pendingRequests
          FROM agents a
          ${where}
@@ -373,6 +407,112 @@ export class Store {
 
   agentExists(agentId) {
     return !!this.db.prepare('SELECT 1 AS x FROM agents WHERE agent_id = ? LIMIT 1').get(agentId);
+  }
+
+  insertWechatMessages(agentId, messages, now = new Date()) {
+    const createdAt = isoNow(now);
+    const db = this.db;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const stmt = db.prepare(
+        `INSERT OR IGNORE INTO wechat_messages
+           (agent_id, account_wxid, chat_id, chat_name, sender_wxid, sender_name,
+            direction, msg_type, content, sent_at, msg_uid, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      let inserted = 0;
+      for (const m of messages) {
+        const result = stmt.run(
+          agentId,
+          String(m.accountWxid || ''),
+          String(m.chatId),
+          String(m.chatName || ''),
+          String(m.senderWxid || ''),
+          String(m.senderName || ''),
+          String(m.direction || ''),
+          Number.isInteger(m.msgType) ? m.msgType : 1,
+          String(m.content),
+          String(m.sentAt),
+          String(m.msgUid),
+          createdAt,
+        );
+        inserted += Number(result.changes) || 0;
+      }
+
+      db.exec('COMMIT');
+      return inserted;
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK');
+      } catch {
+        // ignore
+      }
+
+      throw err;
+    }
+  }
+
+  getWechatMessages({
+    agentId,
+    chatId = null,
+    q = null,
+    from = null,
+    to = null,
+    limit = 100,
+    offset = 0,
+  }) {
+    const where = ['agent_id = ?'];
+    const params = [agentId];
+    if (chatId) {
+      where.push('chat_id = ?');
+      params.push(chatId);
+    }
+    if (q) {
+      where.push(
+        "(content LIKE ? ESCAPE '\\' OR chat_name LIKE ? ESCAPE '\\' OR sender_name LIKE ? ESCAPE '\\' OR chat_id LIKE ? ESCAPE '\\')",
+      );
+      const like = '%' + escapeLike(q) + '%';
+      params.push(like, like, like, like);
+    }
+    if (from) {
+      where.push('sent_at >= ?');
+      params.push(from);
+    }
+    if (to) {
+      where.push('sent_at <= ?');
+      params.push(to);
+    }
+
+    const clause = where.join(' AND ');
+    const total = this.db
+      .prepare(`SELECT COUNT(*) AS n FROM wechat_messages WHERE ${clause}`)
+      .get(...params).n;
+    const items = this.db
+      .prepare(
+        `SELECT id, agent_id AS agentId, account_wxid AS accountWxid, chat_id AS chatId,
+                chat_name AS chatName, sender_wxid AS senderWxid, sender_name AS senderName,
+                direction, msg_type AS msgType, content, sent_at AS sentAt, msg_uid AS msgUid
+         FROM wechat_messages
+         WHERE ${clause}
+         ORDER BY sent_at DESC, id DESC
+         LIMIT ? OFFSET ?`,
+      )
+      .all(...params, limit, offset);
+    return { total, items };
+  }
+
+  getWechatChats(agentId) {
+    return this.db
+      .prepare(
+        `SELECT chat_id AS chatId, MAX(chat_name) AS chatName,
+                MAX(sent_at) AS lastAt, COUNT(*) AS messages
+         FROM wechat_messages
+         WHERE agent_id = ?
+         GROUP BY chat_id
+         ORDER BY lastAt DESC
+         LIMIT 500`,
+      )
+      .all(agentId);
   }
 
   getEvents(agentId, type, options = {}) {
@@ -845,6 +985,7 @@ export class Store {
       db.prepare('DELETE FROM agent_settings WHERE agent_id = ?').run(agentId);
       db.prepare('DELETE FROM agent_state WHERE agent_id = ?').run(agentId);
       db.prepare('DELETE FROM agent_commands WHERE agent_id = ?').run(agentId);
+      db.prepare('DELETE FROM wechat_messages WHERE agent_id = ?').run(agentId);
       db.prepare('DELETE FROM agents WHERE agent_id = ?').run(agentId);
       db.exec('COMMIT');
       return true;

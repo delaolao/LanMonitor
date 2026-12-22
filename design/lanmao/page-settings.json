@@ -1,0 +1,45 @@
+{
+  "screens": {
+    "sheet.html": {
+      "original": {
+        "kind": "web",
+        "size": "1200x900"
+      }
+    },
+    "compare.html": {
+      "original": {
+        "kind": "web",
+        "size": "1120x760"
+      }
+    },
+    "compare-c.html": {
+      "original": {
+        "kind": "web",
+        "size": "1120x760"
+      }
+    },
+    "preview-app.html": {
+      "original": {
+        "kind": "web",
+        "size": "1280x820"
+      }
+    },
+    "preview-login.html": {
+      "original": {
+        "kind": "web",
+        "size": "1000x720"
+      }
+    },
+    "preview-login-light.html": {
+      "original": {
+        "kind": "web",
+        "size": "1280x820"
+      }
+    }
+  },
+  "devices": [
+    "375x667",
+    "1280x820"
+  ],
+  "format": "dsh-design-studio/page-settings@1"
+}

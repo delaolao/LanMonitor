@@ -5,7 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="author" content="teacherGeng">
   <meta name="theme-color" content="#0c1a11">
-  <title>局域网监控 · 监控端</title>
+  <title>蓝猫 Lan Monitor · 监控端</title>
+  <link rel="icon" href="favicon.ico" sizes="any">
+  <link rel="icon" href="lanmao-logo.png" type="image/png">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
   <script>
     (function () {
       try {
@@ -26,10 +29,10 @@
 <div id="login-view" class="login-wrap hidden">
   <form id="login-form" class="card login">
     <div class="login-brand">
-      <span class="logo-dot"></span>
+      <img class="brand-logo" src="lanmao-logo.png" width="44" height="44" alt="">
       <div>
-        <h1>局域网监控</h1>
-        <div class="muted small">监控端 · LAN MONITOR</div>
+        <h1>蓝猫</h1>
+        <div class="muted small">Lan Monitor · 局域网监控端</div>
       </div>
     </div>
     <label>管理员账号
@@ -51,7 +54,7 @@
         <button type="button" data-theme-set="dark">深色</button>
         <button type="button" data-theme-set="system">系统</button>
       </div>
-      <div class="login-meta muted small">作者 teacherGeng · 版本 v0.1.0</div>
+      <div class="login-meta muted small">作者 teacherGeng · 版本 v0.1.1</div>
     </div>
   </form>
 </div>
@@ -59,10 +62,10 @@
 <div id="app-view" class="app-shell hidden">
   <aside class="sidebar">
     <div class="brand">
-      <span class="logo-dot"></span>
+      <img class="brand-logo" src="lanmao-logo.png" width="38" height="38" alt="">
       <div>
-        <div class="brand-title">局域网监控</div>
-        <div class="brand-sub">LAN MONITOR</div>
+        <div class="brand-title">蓝猫</div>
+        <div class="brand-sub">Lan Monitor</div>
       </div>
     </div>
     <nav class="nav">
@@ -73,10 +76,10 @@
     <div class="sidebar-footer">
       <div id="who" class="who muted small"></div>
       <div class="sidebar-actions">
-        <button id="btn-refresh" type="button">刷新</button>
+        <a class="button-link" href="https://github.com/delaolao/LanMonitor" target="_blank" rel="noopener noreferrer">GitHub</a>
         <button id="btn-logout" type="button">退出</button>
       </div>
-      <div class="sidebar-meta muted small">作者 teacherGeng · 版本 v0.1.0</div>
+      <div class="sidebar-meta muted small">作者 teacherGeng · 版本 v0.1.1</div>
     </div>
   </aside>
 
@@ -97,7 +100,7 @@
 
     <main class="content">
       <section id="view-monitor" class="view">
-        <section id="overview" class="cards"></section>
+        <section id="overview" class="overview" aria-label="数据概览"></section>
 
         <section class="panel" id="agents-panel">
           <div class="panel-head">
@@ -118,6 +121,7 @@
                   <th>文件</th>
                   <th>网页</th>
                   <th>应用</th>
+                  <th>微信</th>
                   <th>待处理请求</th>
                   <th>操作</th>
                 </tr>
@@ -141,6 +145,7 @@
                   <button data-tab="files" class="tab active">文件访问</button>
                   <button data-tab="web" class="tab">网页浏览</button>
                   <button data-tab="apps" class="tab">应用使用</button>
+                  <button data-tab="wechat" class="tab">微信聊天</button>
                 </div>
               </div>
               <div class="tab-group tab-group-control">
@@ -159,6 +164,7 @@
           <div id="tab-toolbar" class="toolbar hidden">
             <input id="search-input" placeholder="搜索路径 / URL / 标题...">
             <button id="btn-search">搜索</button>
+            <select id="wechat-chat-select" class="hidden" title="按会话筛选"></select>
             <span id="event-total" class="muted"></span>
           </div>
 
@@ -180,14 +186,14 @@
             </div>
             <div class="deploy-grid">
               <label>监控端地址
-                <input id="deploy-server-url" placeholder="http://192.168.3.160:9527" autocomplete="off" spellcheck="false">
+                <input id="deploy-server-url" placeholder="例如：https://192.168.1.10:9527" autocomplete="off" spellcheck="false">
               </label>
               <label>终端标识 AgentId（留空 = 计算机名）
                 <input id="deploy-agent-id" placeholder="留空 = 使用计算机名" autocomplete="off" spellcheck="false">
               </label>
               <label>令牌 Token
                 <div class="token-row">
-                  <input id="deploy-token" type="password" autocomplete="off" spellcheck="false">
+                  <input id="deploy-token" type="password" autocomplete="off" spellcheck="false" placeholder="登录后自动填入当前服务端令牌">
                   <button id="btn-toggle-token" type="button">显示</button>
                 </div>
               </label>

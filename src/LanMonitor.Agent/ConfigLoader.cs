@@ -1,4 +1,8 @@
+using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+
+using LanMonitor.Agent.WeChat;
 
 namespace LanMonitor.Agent;
 
@@ -31,6 +35,47 @@ public static class ConfigLoader
     {
         var json = File.ReadAllText(path);
         var file = JsonSerializer.Deserialize(json, AgentJsonContext.Default.AgentConfigFile);
-        return file?.Agent ?? new AgentOptions();
+        var options = file?.Agent ?? new AgentOptions();
+        if (SecretProtector.IsProtected(options.Token))
+        {
+            options.Token = SecretProtector.UnprotectToken(options.Token);
+        }
+
+        if (SecretProtector.IsProtected(options.WeChatMasterKey))
+        {
+            options.WeChatMasterKey = SecretProtector.UnprotectWeChatKey(options.WeChatMasterKey);
+        }
+
+        return options;
+    }
+
+    /// <summary>加密配置中的 Token / 微信主密钥，并加密数据目录下的微信主密钥文件。</summary>
+    public static void ProtectInPlace(string path)
+    {
+        var root = JsonNode.Parse(File.ReadAllText(path)) as JsonObject
+            ?? throw new InvalidDataException("agent.json is not a JSON object");
+        if (root["Agent"] is not JsonObject agent)
+        {
+            throw new InvalidDataException("agent.json has no Agent object");
+        }
+
+        var token = agent["Token"]?.GetValue<string>() ?? "";
+        if (token.Length > 0 && !SecretProtector.IsProtected(token))
+        {
+            agent["Token"] = SecretProtector.ProtectToken(token);
+        }
+
+        var wechatKey = agent["WeChatMasterKey"]?.GetValue<string>() ?? "";
+        if (wechatKey.Length > 0 && !SecretProtector.IsProtected(wechatKey))
+        {
+            agent["WeChatMasterKey"] = SecretProtector.ProtectWeChatKey(wechatKey);
+        }
+
+        var json = root.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+        File.WriteAllText(path, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+        // 文件密钥（wechat-master.key）使用单独的 entropy 保护。
+        var options = Load(path);
+        WeChatKeyStore.ProtectFileIfNeeded(options);
     }
 }

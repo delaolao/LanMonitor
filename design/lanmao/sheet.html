@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="dsh-design" content="web">
+  <title>蓝猫 Lan Monitor · 图标样张</title>
+  <style>
+    :root {
+      --bg: #0c1a11;
+      --panel: rgba(19, 38, 26, .88);
+      --border: rgba(160, 186, 116, .22);
+      --text: #e7f0df;
+      --muted: #93aa91;
+      --accent: #a4ba6d;
+      --accent-strong: #c6da8f;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+      color: var(--text);
+      background:
+        linear-gradient(rgba(160,186,116,.06) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(160,186,116,.06) 1px, transparent 1px),
+        radial-gradient(1100px 600px at 88% -12%, rgba(122,156,78,.2), transparent 60%),
+        radial-gradient(900px 520px at -10% 112%, rgba(71,103,56,.22), transparent 55%),
+        var(--bg);
+      background-size: 28px 28px, 28px 28px, 100% 100%, 100% 100%, auto;
+    }
+    main { max-width: 1080px; margin: 0 auto; padding: 44px 28px 56px; display: grid; gap: 20px; }
+    .hero {
+      display: grid;
+      grid-template-columns: minmax(260px, 360px) 1fr;
+      gap: 32px;
+      align-items: center;
+      padding: 36px;
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      background: linear-gradient(145deg, rgba(26,50,34,.92), rgba(12,26,17,.92));
+    }
+    .hero-icon { width: 100%; height: auto; display: block; filter: drop-shadow(0 18px 30px rgba(0,0,0,.36)); }
+    .eyebrow { margin: 0 0 14px; font-size: 12px; letter-spacing: .22em; color: var(--accent); text-transform: uppercase; }
+    h1 { margin: 0; font-size: clamp(40px, 6vw, 68px); line-height: 1; letter-spacing: -.03em; font-weight: 700; }
+    h1 span { display: block; margin-top: 12px; font-size: clamp(17px, 2.4vw, 24px); font-weight: 500; letter-spacing: .08em; color: var(--accent-strong); }
+    .lede { max-width: 44ch; margin: 22px 0 0; color: var(--muted); font-size: 15px; line-height: 1.8; }
+    .grid { display: grid; grid-template-columns: 1.25fr .75fr; gap: 20px; }
+    .card { padding: 24px; border: 1px solid var(--border); border-radius: 14px; background: var(--panel); }
+    .card h2 { margin: 0 0 18px; font-size: 14px; font-weight: 600; color: var(--muted); letter-spacing: .08em; }
+    .lockup { display: flex; align-items: center; gap: 14px; padding: 14px 16px; border-radius: 12px; background: rgba(8,20,13,.55); border: 1px solid rgba(160,186,116,.13); }
+    .lockup img { width: 44px; height: 44px; flex: none; }
+    .lockup .zh { font-size: 22px; font-weight: 700; letter-spacing: .12em; line-height: 1.1; }
+    .lockup .en { margin-top: 4px; font-size: 12px; letter-spacing: .16em; color: var(--muted); }
+    .lockup.compact { margin-top: 12px; padding: 10px 14px; width: 224px; gap: 10px; }
+    .lockup.compact img { width: 36px; height: 36px; }
+    .lockup.compact .zh { font-size: 16px; letter-spacing: .08em; }
+    .sizes { display: flex; align-items: end; gap: 22px; flex-wrap: wrap; }
+    .size { display: flex; flex-direction: column; gap: 8px; align-items: center; color: var(--muted); font-size: 12px; }
+    .size img { display: block; }
+    .light { margin-top: 18px; padding: 22px; border-radius: 12px; background: #eef3e6; color: #1f2a1a; }
+    .light .card-title { color: #5f7256; font-size: 12px; letter-spacing: .08em; margin-bottom: 16px; }
+    .light .lockup { background: #fbfdf8; border-color: rgba(74,99,49,.2); }
+    .light .lockup .en { color: #5f7256; }
+    @media (max-width: 760px) {
+      .hero, .grid { grid-template-columns: 1fr; }
+      .hero { padding: 24px; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <section class="hero">
+      <img class="hero-icon" src="exports/lanmao-icon-512.png" alt="蓝猫 Lan Monitor 图标">
+      <div>
+        <p class="eyebrow">LAN Monitor · Brand Mark 02</p>
+        <h1>蓝猫<span>Lan Monitor</span></h1>
+        <p class="lede">按参考图的肖像蓝猫重构：保留厚涂毛发、蓝色光感与对称构图，只把虹膜换成高对比金黄。圆角图标底与内沿细光让它在深色、浅色栏里都立得住。</p>
+      </div>
+    </section>
+    <section class="grid">
+      <div class="card">
+        <h2>品牌组合 · 深色</h2>
+        <div class="lockup">
+          <img src="exports/lanmao-icon-512.png" alt="">
+          <div><div class="zh">蓝猫</div><div class="en">Lan Monitor</div></div>
+        </div>
+        <div class="lockup compact">
+          <img src="exports/lanmao-icon-512.png" alt="">
+          <div><div class="zh">蓝猫</div><div class="en">Lan Monitor</div></div>
+        </div>
+        <div class="light">
+          <div class="card-title">品牌组合 · 浅色</div>
+          <div class="lockup">
+            <img src="exports/lanmao-icon-512.png" alt="">
+            <div><div class="zh">蓝猫</div><div class="en">Lan Monitor</div></div>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <h2>尺寸检验</h2>
+        <div class="sizes">
+          <div class="size"><img src="exports/lanmao-icon-128.png" width="96" height="96" alt=""><span>96 px</span></div>
+          <div class="size"><img src="exports/lanmao-icon-48.png" width="48" height="48" alt=""><span>48 px</span></div>
+          <div class="size"><img src="exports/lanmao-icon-32.png" width="32" height="32" alt=""><span>32 px</span></div>
+          <div class="size"><img src="exports/lanmao-icon-24.png" width="24" height="24" alt=""><span>24 px</span></div>
+          <div class="size"><img src="exports/lanmao-icon-16.png" width="16" height="16" alt=""><span>16 px</span></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

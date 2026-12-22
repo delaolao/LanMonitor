@@ -1,6 +1,9 @@
 {
   "Server": {
     "ListenUrl": "http://0.0.0.0:9527",
+    "TlsCert": "",
+    "TlsKey": "",
+    "TlsCaCert": "",
     "AdminUser": "admin",
     "AdminPassword": "CHANGE_ME_ADMIN_PASSWORD",
     "SharedAgentToken": "CHANGE_ME_AGENT_TOKEN",

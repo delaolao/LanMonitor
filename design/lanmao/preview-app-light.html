@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="dsh-design" content="web">
+  <title>侧栏品牌位（浅色） · 蓝猫 Lan Monitor</title>
+  <link rel="stylesheet" href="preview-style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <img class="brand-logo" src="exports/lanmao-icon-512.png" width="38" height="38" alt="">
+        <div>
+          <div class="brand-title">蓝猫</div>
+          <div class="brand-sub">Lan Monitor</div>
+        </div>
+      </div>
+      <nav class="nav">
+        <button type="button" class="nav-item active">终端监控</button>
+        <button type="button" class="nav-item">部署 Agent</button>
+        <button type="button" class="nav-item">账户设置</button>
+      </nav>
+      <div class="sidebar-footer">
+        <div class="who muted small">admin</div>
+        <div class="sidebar-actions">
+          <a class="button-link" href="https://github.com/delaolao/LanMonitor" target="_blank" rel="noopener noreferrer">GitHub</a>
+          <button type="button">退出</button>
+        </div>
+        <div class="sidebar-meta muted small">作者 teacherGeng · 版本 v0.1.1</div>
+      </div>
+    </aside>
+    <div class="workspace">
+      <header class="topbar">
+        <div>
+          <h1>终端监控</h1>
+          <div class="topbar-sub muted small">实时查看局域网内各终端的使用情况</div>
+        </div>
+        <div class="topbar-tools">
+          <div class="theme-switch" role="group" aria-label="主题切换">
+            <button type="button">浅色</button>
+            <button type="button">深色</button>
+            <button type="button">系统</button>
+          </div>
+        </div>
+      </header>
+      <main class="content">
+        <section class="overview" aria-label="数据概览">
+          <section class="overview-block" aria-label="运行概况">
+            <div class="overview-head"><h2>运行概况</h2><span class="muted small">终端接入与上报</span></div>
+            <div class="cards cards-ops">
+              <div class="card stat"><div class="num">3</div><div class="label">终端数</div><div class="stat-meta">2 台活跃</div></div>
+              <div class="card stat"><div class="num">51</div><div class="label">上报批次</div></div>
+              <div class="card stat"><div class="num">0</div><div class="label">待处理请求</div></div>
+            </div>
+          </section>
+          <section class="overview-block" aria-label="采集记录">
+            <div class="overview-head"><h2>采集记录</h2><span class="muted small">按数据类型汇总</span></div>
+            <div class="cards cards-data">
+              <div class="card stat"><div class="num">28</div><div class="label">文件记录</div></div>
+              <div class="card stat"><div class="num">79</div><div class="label">网页记录</div></div>
+              <div class="card stat"><div class="num">412</div><div class="label">应用记录</div></div>
+              <div class="card stat stat-wechat"><div class="num">16,471</div><div class="label">微信聊天</div><div class="stat-meta">219 个会话 · 2 台终端</div></div>
+            </div>
+          </section>
+        </section>
+        <section class="panel">
+          <div class="panel-head">
+            <h2>终端列表</h2>
+            <div class="panel-tools">
+              <label class="check-inline"><input type="checkbox"> 仅显示活跃终端（10 分钟内）</label>
+              <span class="muted small">点击「查看」进入终端详情</span>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>终端 ID</th><th>状态</th><th>最近上报</th><th>最近活动</th><th>文件</th><th>网页</th><th>应用</th><th>微信</th><th>待处理请求</th><th>操作</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>DESKTOP-63C72T3</td><td><span class="badge badge-online">在线</span></td><td>刚刚</td><td>1 分钟前</td><td class="num-cell">16</td><td class="num-cell">46</td><td class="num-cell">363</td><td class="num-cell">16,343<div class="cell-sub">216 个会话</div></td><td class="num-cell">0</td><td class="row-actions"><button type="button">查看</button></td></tr>
+                <tr><td>OFFICE-PC-02</td><td><span class="badge badge-online">在线</span></td><td>1 分钟前</td><td>3 分钟前</td><td class="num-cell">4</td><td class="num-cell">21</td><td class="num-cell">18</td><td class="num-cell">128<div class="cell-sub">3 个会话</div></td><td class="num-cell">0</td><td class="row-actions"><button type="button">查看</button></td></tr>
+                <tr><td>LAB-ROOM-07</td><td><span class="badge badge-offline">离线</span></td><td>2 小时前</td><td>2 小时前</td><td class="num-cell">8</td><td class="num-cell">12</td><td class="num-cell">31</td><td class="num-cell">0</td><td class="num-cell">0</td><td class="row-actions"><button type="button">查看</button></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+</body>
+</html>

@@ -4,11 +4,39 @@ namespace LanMonitor.Agent;
 public static class AgentLog
 {
     private static string _logDir = "";
+    private static string[] _redactions = Array.Empty<string>();
     private static readonly object Gate = new();
 
     public static void Init(string logDir)
     {
         _logDir = logDir;
+    }
+
+    /// <summary>配置日志脱敏值（服务端地址、Token、微信主密钥）。</summary>
+    public static void ConfigureRedaction(AgentOptions options)
+    {
+        var values = new List<string>();
+        void Add(string? value)
+        {
+            if (!string.IsNullOrWhiteSpace(value) && value.Trim().Length >= 4)
+            {
+                values.Add(value.Trim());
+            }
+        }
+
+        Add(options.ServerUrl);
+        Add(options.Token);
+        Add(options.WeChatMasterKey);
+        if (Uri.TryCreate(options.ServerUrl, UriKind.Absolute, out var uri))
+        {
+            Add(uri.Authority);
+            Add(uri.Host);
+        }
+
+        _redactions = values
+            .Distinct(StringComparer.Ordinal)
+            .OrderByDescending(v => v.Length)
+            .ToArray();
     }
 
     public static void Info(string message) => Write("INFO", message);
@@ -21,6 +49,7 @@ public static class AgentLog
 
     private static void Write(string level, string message)
     {
+        message = Redact(message);
         var line = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff} [{level}] {message}";
         try
         {
@@ -49,5 +78,21 @@ public static class AgentLog
         {
             // 写日志失败不影响业务流程
         }
+    }
+
+    private static string Redact(string message)
+    {
+        var values = _redactions;
+        if (values.Length == 0 || message.Length == 0)
+        {
+            return message;
+        }
+
+        foreach (var value in values)
+        {
+            message = message.Replace(value, "<redacted>", StringComparison.Ordinal);
+        }
+
+        return message;
     }
 }

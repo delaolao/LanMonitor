@@ -84,3 +84,22 @@ public sealed class AgentStatePayload
     [JsonPropertyName("requirePathInHistory")] public bool RequirePathInHistory { get; set; }
     [JsonPropertyName("historyLookbackDays")] public int HistoryLookbackDays { get; set; }
 }
+
+public sealed class WechatUploadPayload
+{
+    [JsonPropertyName("messages")] public List<WechatMessagePayload> Messages { get; set; } = new();
+}
+
+public sealed class WechatMessagePayload
+{
+    [JsonPropertyName("accountWxid")] public string AccountWxid { get; set; } = "";
+    [JsonPropertyName("chatId")] public string ChatId { get; set; } = "";
+    [JsonPropertyName("chatName")] public string ChatName { get; set; } = "";
+    [JsonPropertyName("senderWxid")] public string SenderWxid { get; set; } = "";
+    [JsonPropertyName("senderName")] public string SenderName { get; set; } = "";
+    [JsonPropertyName("direction")] public string Direction { get; set; } = "";
+    [JsonPropertyName("msgType")] public int MsgType { get; set; } = 1;
+    [JsonPropertyName("content")] public string Content { get; set; } = "";
+    [JsonPropertyName("sentAt")] public string SentAt { get; set; } = "";
+    [JsonPropertyName("msgUid")] public string MsgUid { get; set; } = "";
+}

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="dsh-design" content="web">
+  <title>登录页品牌位（浅色） · 蓝猫 Lan Monitor</title>
+  <link rel="stylesheet" href="preview-style.css">
+</head>
+<body>
+  <div class="login-wrap">
+    <form class="card login">
+      <div class="login-brand">
+        <img class="brand-logo" src="exports/lanmao-icon-512.png" width="44" height="44" alt="">
+        <div>
+          <h1>蓝猫</h1>
+          <div class="muted small">Lan Monitor · 局域网监控端</div>
+        </div>
+      </div>
+      <label>管理员账号
+        <input autocomplete="username" value="admin">
+      </label>
+      <label>密码
+        <input type="password" autocomplete="current-password" value="password">
+      </label>
+      <button type="submit" class="primary">登录</button>
+      <div class="muted small">登录后查看局域网内各终端的使用情况</div>
+      <div class="login-download">
+        <a class="download-link" href="#">下载 Agent（Windows）</a>
+        <span class="muted small">下载后解压，以管理员身份运行 install.ps1 部署</span>
+      </div>
+      <div class="login-footer">
+        <div class="theme-switch" role="group" aria-label="主题切换">
+          <button type="button">浅色</button>
+          <button type="button">深色</button>
+          <button type="button">系统</button>
+        </div>
+      <div class="login-meta muted small">作者 teacherGeng · 版本 v0.1.1</div>
+      </div>
+    </form>
+  </div>
+</body>
+</html>

@@ -4,6 +4,8 @@ param(
     [string]$ServiceName = "wpscloudkit",
     [string]$InstallDir = "$env:ProgramFiles\wpscloudkit",
     [string]$DataDir = "$env:ProgramData\wpscloudkit",
+    [string]$TrustedCaThumbprint = "AD8489C98E139DB63DA13A13014C28E1A147C9D7",
+    [switch]$KeepTrustedCa,
     [switch]$Purge
 )
 
@@ -33,4 +35,28 @@ if ($Purge -and (Test-Path -LiteralPath $DataDir)) {
     Remove-Item -LiteralPath $DataDir -Recurse -Force
 } elseif (Test-Path -LiteralPath $DataDir) {
     Write-Host "已保留数据目录: $DataDir（加 -Purge 可一并删除）"
+}
+
+if (-not $KeepTrustedCa) {
+    $otherAgentService = $false
+    Get-ChildItem -Path 'HKLM:\SYSTEM\CurrentControlSet\Services' -ErrorAction SilentlyContinue |
+        ForEach-Object {
+            $imagePath = (Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue).ImagePath
+            if ($imagePath -and $imagePath -match '(?i)wpscloudkit\.exe') {
+                $otherAgentService = $true
+            }
+        }
+
+    if ($otherAgentService) {
+        Write-Host "仍检测到其他 wpscloudkit Agent 服务，保留受信任 CA。"
+    } else {
+        & certutil.exe -delstore Root $TrustedCaThumbprint | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            Write-Host "已移除受信任 CA: $TrustedCaThumbprint"
+        } else {
+            Write-Host "未找到或无法移除受信任 CA: $TrustedCaThumbprint（可忽略）"
+        }
+    }
+} else {
+    Write-Host "按 -KeepTrustedCa 保留受信任 CA。"
 }

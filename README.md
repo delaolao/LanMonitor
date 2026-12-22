@@ -1,9 +1,11 @@
 # LAN Monitor（局域网监控：Agent + 监控端）
 
+> 当前版本：**v0.1.1** · 仓库：<https://github.com/delaolao/LanMonitor>
+
 局域网终端行为采集与监控系统：
 
 - **Agent（终端端）**：Windows 服务常驻，按计划采集并上报最近 24 小时的**只读元数据**（最近打开的文件、浏览器访问记录、前台应用使用时长），并按监控端请求回传受白名单约束的文件。
-- **Server（监控端）**：Node.js 实现（零第三方依赖，跨 Windows / Linux / macOS），接收多终端上报、SQLite（Node 内置 `node:sqlite`）入库，提供管理 API 与 Web 看板，支持发起文件查看请求（meta/preview/download）并展示结果。
+- **Server（监控端）**：Node.js 实现（零第三方依赖，跨 Windows / Linux / macOS），接收多终端上报、SQLite（Node 内置 `node:sqlite`）入库，提供管理 API、Web 看板和可选的原生 HTTPS，支持发起文件查看请求（meta/preview/download）并展示结果。
 
 ## 目录结构
 
@@ -14,8 +16,12 @@ src/LanMonitor.Agent/
 ├── ConfigLoader.cs               配置加载
 ├── AgentJsonContext.cs / Dtos.cs JSON 源生成上下文与 DTO（AOT 兼容）
 ├── AgentLog.cs                   轻量文件日志
+├── PhaseMetrics.cs               阶段耗时 / CPU / IO / 内存指标
+├── SecretProtector.cs            Token、微信主密钥的 DPAPI 保护
 ├── AgentRunner.cs                采集 / 上报 / 文件请求 / 前台采样循环编排
 ├── Storage/EventStore.cs         SQLite 本地缓冲（file_events / web_events / app_usage）
+├── WeChat/                       微信 4.x SQLCipher 解密、增量采集与登录事件抓密钥
+├── native/                       wx_key.dll、内网 CA 证书
 ├── Collectors/
 │   ├── FileRecentCollector.cs    直接解析 Recent .lnk 二进制（无 COM 依赖），取最近打开的文件
 │   ├── WebHistoryCollector.cs    Chrome / Edge / Brave / Firefox 历史库只读查询
@@ -38,6 +44,7 @@ deploy/lanmonitor-server.service    监控端 systemd 单元样例（Linux）
 tools/stub_server.py                仅用于 Agent 联调的桩服务端
 agent.sample.json                   配置样例
 server.sample.json                  监控端配置样例
+design/lanmao/                      看板 UI 预览、图标源文件与导出资源
 ```
 
 ## 构建与体积
@@ -47,14 +54,14 @@ server.sample.json                  监控端配置样例
 **Agent 两种发布方式**（推荐使用脚本）：
 
 ```powershell
-# 1) Native AOT：免安装 .NET 运行时，运行时文件约 6.9 MB（exe 约 5.0 MB + e_sqlite3.dll 约 1.9 MB），另附安装脚本
+# 1) Native AOT：免安装 .NET 运行时，发布目录约 7.8 MB（exe 约 5.8 MB + e_sqlite3.dll 约 1.9 MB），另附安装脚本
 deploy\publish-agent.ps1 -Mode aot
 
-# 2) 框架依赖：最小约 2.5 MB（9 个文件），但目标机需已安装 .NET 10 运行时
+# 2) 框架依赖：最小约 2.5 MB，但目标机需已安装 .NET 10 运行时
 deploy\publish-agent.ps1 -Mode fdd
 ```
 
-- 发布脚本同时把可部署文件（exe、`e_sqlite3.dll`、`install.ps1`、`uninstall.ps1`、`agent.sample.json`、`README.txt`）打包成 `publish-agent.zip`，供监控端页面下载分发。重新发布前请先停止正在运行的 Agent（否则 `publish-agent\` 中的 exe 被占用）。
+- 发布脚本同时把可部署文件（exe、`e_sqlite3.dll`、`native\wx_key.dll`、`native\lanmonitor-ca.crt`、`install.ps1`、`uninstall.ps1`、`agent.sample.json`、`README.txt`）打包成 `publish-agent.zip`（约 3.9 MB），供监控端页面下载分发。重新发布前请先停止正在运行的 Agent（否则 `publish-agent\` 中的 exe 被占用）。
 - 旧的 `bin\Release` 目录曾因未指定 RID 把各平台 SQLite 原生库（约 33 MB）全部拷贝，导致约 34.9 MB；现在 Release 构建输出约 2.5 MB。分发请使用 `publish-agent\`，不要直接分发 `bin\` 目录。
 - Native AOT 发布时 NuGet 会提示 `Microsoft.DotNet.ILCompiler 10.0.11` 的安全通告；ILCompiler 只是编译期工具，不会进入最终 exe（SDK 默认锁定版本，显式覆盖会导致构建失败）。
 - 监控端（Node.js）无需构建、无需 `npm install`，直接运行 `node server/main.js`（要求 Node.js >= 22.5，推荐 24 LTS，使用内置 `node:sqlite`）。
@@ -67,7 +74,7 @@ deploy\publish-agent.ps1 -Mode fdd
 - 上报时间：按 `ReportIntervalMinutes` 周期上报（默认 5 分钟）；`ReportTimes` 可额外指定每日固定时刻（`HH:mm`），两者取最近触发时刻。Agent（含服务）启动后约 8 秒会先采集并上报一次。
 - 采集窗口与上报窗口均为 `CollectionWindowHours`（默认 24 小时）。
 - 上报成功后记录标记 `reported=1`；失败时保留在本地，等下一周期重试（指数语义由调度周期保证，不做无限重试）。
-- 本地缓冲保留 `RetentionHours`（默认 72 小时），超出即清理。
+- 本地缓冲保留 `RetentionHours`（默认 72 小时），超出即清理；文件和网页事件上报成功后立即删除本地明细（仅保留去重哈希与文件路径哈希），微信消息上报后不保留正文/会话/发送者信息；应用使用记录在上报超过 1 小时后清理，避免长期保留窗口标题。
 - 配置在进程启动时读取一次，修改后需重启 Agent/服务生效。
 
 ## 调试运行
@@ -95,10 +102,10 @@ Release 版 Agent 为 WinExe（不显示控制台窗口）；调试请使用默�
 
 ```powershell
 deploy\publish-agent.ps1 -Mode aot
-deploy\install.ps1 -SourceDir "publish-agent" -ServerUrl "http://192.168.1.10:9527" -Token "YOUR_TOKEN" -AgentId "PC-001"
+deploy\install.ps1 -SourceDir "publish-agent" -ServerUrl "https://192.168.1.10:9527" -Token "YOUR_TOKEN" -AgentId "PC-001"
 ```
 
-脚本会：只复制运行时文件（exe、`e_sqlite3.dll` 等，不再把安装脚本/README/样例复制进 Program Files）→ 生成 `C:\ProgramData\wpscloudkit\agent.json` → 收紧配置目录权限（仅 SYSTEM/Administrators）→ 注册并启动服务（自动启动、失败自动重启）。升级时旧版本遗留在安装目录的脚本/说明文件也会被自动清理。默认 exe/服务名均为 `wpscloudkit`，发布产物为 `wpscloudkit.exe`（产品元数据也已改为 `wpscloudkit`）。
+脚本会：只复制运行时文件（exe、`e_sqlite3.dll`、`native\wx_key.dll` 等，不再把安装脚本/README/样例复制进 Program Files）→ 对 HTTPS 安装校验证书链/CA 指纹后导入随包内网 CA → 生成 `C:\ProgramData\wpscloudkit\agent.json` → 收紧配置目录权限（仅 SYSTEM/Administrators）→ 注册并启动服务（自动启动、失败自动重启）。升级时旧版本遗留在安装目录的脚本/说明文件也会被自动清理。默认 exe/服务名均为 `wpscloudkit`，发布产物为 `wpscloudkit.exe`（产品元数据也已改为 `wpscloudkit`）。
 
 **可选的命名/路径参数**（白标用途，不是隐身手段；管理员始终能在服务/进程列表看到，不要伪装成 Windows 系统组件）：
 
@@ -107,11 +114,11 @@ deploy\install.ps1 -SourceDir "publish-agent" -ServerUrl "http://192.168.1.10:95
 - `-InstallDir`、`-DataDir`（自定义数据目录时服务会以 `--config` 指向 `$DataDir\agent.json`）
 - 可执行文件属性的产品名/公司/描述由发布时决定：`deploy\publish-agent.ps1 -ProductName "..." -CompanyName "..." -ExeDescription "..."`（默认值保持原样）
 - 卸载时若改过服务名/目录，需带相同参数：`deploy\uninstall.ps1 -ServiceName "..." -InstallDir "..." -DataDir "..."`
-- 真正的配置是数据目录下的 `agent.json`（只有 SYSTEM/Administrators 可读，Token 明文保存在其中、依赖目录 ACL 保护）；安装目录现在只剩运行时二进制。
+- 真正的配置是数据目录下的 `agent.json`（只有 SYSTEM/Administrators 可读；其中的 `Token` 与 `WeChatMasterKey` 使用 Windows DPAPI 加密保存，安装脚本会调用 `--protect-config` 自动处理）；安装目录现在只剩运行时二进制。DPAPI 使用 LocalMachine 范围 + 应用 entropy，主要防明文落盘/离线复制，不能阻止本机管理员提权解密。
 
 如果运行 `.\install.ps1` 时提示“脚本未签名、禁止运行”（PowerShell 执行策略拦截），在同一个管理员窗口先执行 `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass`，或使用包内的 `install.cmd`（内部已加 `-ExecutionPolicy Bypass`）。注意必须以管理员身份运行。
 
-卸载：`deploy\uninstall.ps1`（加 `-Purge` 同时删除数据目录）。
+卸载：`deploy\uninstall.ps1`（加 `-Purge` 同时删除数据目录；默认在没有其他 `wpscloudkit.exe` 服务时移除随包内网 CA，`-KeepTrustedCa` 可保留）。
 
 ### Token 与 AgentId
 
@@ -127,7 +134,7 @@ deploy\install.ps1 -SourceDir "publish-agent" -ServerUrl "http://192.168.1.10:95
     [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
     [Convert]::ToBase64String($bytes).Replace('+','-').Replace('/','_').TrimEnd('=')
     ```
-  - 令牌明文保存在 `server.json` / `agent.json` 中；未匹配时上报返回 401，Agent 日志会显示 `report rejected: status=401`。
+  - 令牌在监控端 `server.json` 中仍为明文；Agent 端 `agent.json` 的 `Token` 由 DPAPI 加密保存。未匹配时上报返回 401，Agent 日志会显示 `report rejected: status=401`。
   - **不用人脑记令牌**：登录监控端后，“部署 Agent（Windows）”面板会列出当前配置的令牌（共享令牌 / 按终端令牌；默认隐藏可点“显示”），并自动填入当前访问地址、生成可复制的安装命令，还能下载一键部署脚本。
 - **AgentId**：终端标识，安装脚本省略 `-AgentId` 时默认取本机计算机名（`$env:COMPUTERNAME`，如 `DESKTOP-63C72T3`）；
   Agent 配置里 `AgentId` 留空时同样回退到计算机名（`Environment.MachineName`）。
@@ -161,17 +168,33 @@ cp server.sample.json /etc/lanmonitor/server.json
 LANMONITOR_SERVER_CONFIG=/etc/lanmonitor/server.json node /opt/lanmonitor/server/main.js
 ```
 
-启动后访问 `http://<监控端IP>:9527/`，用 `AdminUser` / `AdminPassword` 登录看板。
+启动后访问 `http://<监控端IP>:9527/` 或 `https://<监控端IP>:9527/`，用 `AdminUser` / `AdminPassword` 登录看板。
 
 - 登录后左侧 **账户设置** 可修改管理员账号/密码：修改结果保存在数据库 `server_meta` 表（密码为 scrypt 加盐哈希），并清除所有登录会话，需要用新账号密码重新登录；数据库中有自定义记录时优先于 `server.json` 的默认 `AdminUser`/`AdminPassword`。
 - 忘记自定义账号密码时，可删除数据库中的 `admin_credential` 记录后重启服务，回退到 `server.json` 中的账号密码：`node -e "const {DatabaseSync}=require('node:sqlite'); const db=new DatabaseSync('数据库路径'); db.exec(\"DELETE FROM server_meta WHERE key='admin_credential'\"); db.close();"`
-- `ListenUrl` 默认 `http://0.0.0.0:9527`。
+- `ListenUrl` 默认 `http://0.0.0.0:9527`；启用 TLS 时设为 `https://0.0.0.0:9527`。
+- `TlsCert` / `TlsKey`：可选。两者都配置时服务端使用原生 Node HTTPS（TLS 1.2+），相对路径相对**配置文件所在目录**解析；证书必须包含客户端访问地址的 SAN（例如 `IP:172.17.4.225`）。`TlsCaCert` 可指定供部署脚本下发的 CA 证书；`install.ps1` 只在 HTTPS 安装时核对 CA 指纹并验证服务端证书链，然后才导入 Windows 受信任根证书存储。
 - `DatabasePath` 留空时按平台取默认值：Windows `%ProgramData%\LanMonitorServer\monitor.db`、Linux `/var/lib/lanmonitor/monitor.db`、macOS `/usr/local/var/lanmonitor/monitor.db`；首次启动自动建表。写相对路径时相对**配置文件所在目录**解析，不依赖进程工作目录。
 - `AgentPackagePath`：Agent 下载包（zip）的路径，可留空；相对路径相对**配置文件所在目录**解析。留空时依次查找：`DatabasePath` 同目录下的 `agent-package.zip` → `server/agent-package.zip` → `server/../publish-agent.zip`。文件不存在时页面不显示下载链接，下载接口返回 404。
 - 配置只在进程启动时读取一次，修改后需重启进程。
 - `SharedAgentToken` 非空时，任意 `agent_id` 凭该令牌上报并自动登记为终端；`AgentTokens` 可按终端分配独立令牌。两者至少配置一个。
-- 管理接口使用登录后下发的 HttpOnly 会话 Cookie；未登录访问 `/api/admin/*` 返回 401。
-- 生产环境请置于 HTTPS 之后（反向代理），不要长期用明文 HTTP 暴露在不可信网络。
+- 管理接口使用登录后下发的 HttpOnly 会话 Cookie；HTTPS 下自动带 `Secure`；未登录访问 `/api/admin/*` 返回 401。
+- 生产环境请使用 HTTPS。除内置 `TlsCert`/`TlsKey` 外，也可以置于 Nginx/Caddy 反向代理之后；不要把 Token、浏览记录、文件内容或微信文本长期暴露在明文 HTTP 上。
+
+### 内网 HTTPS（自建 CA + IP SAN）
+
+没有域名时，推荐给服务器签发带 IP SAN 的证书，客户端信任自建 CA：
+
+1. 生成一个内网 CA（建议 CA 私钥离线保存）和服务器证书，SAN 写 `IP:<监控端IP>`；CA 证书可长期使用，服务器证书按需续签。
+2. 把服务器证书和私钥放到监控端受保护目录，设置 `TlsCert`、`TlsKey`，并把 `ListenUrl` 改为 `https://0.0.0.0:9527`，重启监控端服务。`ListenUrl` 的协议必须与证书配置一致：配置了证书但使用 `http://` 会直接拒绝启动。
+3. 在 Agent 终端和管理浏览器电脑上，把 **CA 根证书**导入 `LocalMachine\Trusted Root Certification Authorities`，不要关闭 Agent 的 TLS 证书校验。
+4. Agent 安装包内的 `native\lanmonitor-ca.crt` 会由安装脚本自动导入；`TlsCaCert` 配置后，网页生成的一键部署脚本也会内嵌 CA 并在下载安装包前自动导入。已有 Agent 需要手工导入 CA 并把 `ServerUrl` 改为 `https://...`。
+
+`install.ps1` 只在 `ServerUrl` 为 HTTPS 时导入 CA：先核对 CA 指纹并验证服务端证书链，再写入根证书库；HTTP 安装不会改动系统信任库。卸载脚本在没有其他 `wpscloudkit.exe` 服务时会移除该受信任 CA，可用 `-KeepTrustedCa` 保留。
+
+如果重新生成 CA，需要同步更新 `deploy/install.ps1` 与 `deploy/uninstall.ps1` 的 `-TrustedCaThumbprint` 默认值（或在安装/卸载时显式传入新指纹），否则安装会拒绝信任新 CA。
+
+注意：证书 SAN 必须与访问 IP 一致；如果监控端 IP 变化，需要重签证书或把新 IP 加进 SAN。HSTS 对 IP 字面量的浏览器效果有限，但 TLS 本身仍然生效。
 
 ### 跨平台部署
 
@@ -204,7 +227,7 @@ sudo chmod 640 /etc/lanmonitor/server.json
 sudo chmod 750 /var/lib/lanmonitor
 sudo cp deploy/lanmonitor-server.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now lanmonitor-server
-# 日志：journalctl -u lanmonitor-server -f；访问 http://<服务器IP>:9527/
+# 日志：journalctl -u lanmonitor-server -f；访问 https://<服务器IP>:9527/（启用 TLS 时）
 ```
 
 systemd 单元样例使用 `/usr/bin/node`（Node.js ≥ 22.5，推荐 24 LTS，建议用发行版/官方源安装），若 `which node` 路径不同请修改 `ExecStart`。单元已设置 `ProtectSystem=strict`、`PrivateTmp`、`ReadWritePaths=/var/lib/lanmonitor`，除数据目录外程序与配置目录均只读。
@@ -228,13 +251,15 @@ systemd 单元样例使用 `/usr/bin/node`（Node.js ≥ 22.5，推荐 24 LTS，
 
 ### 看板能力
 
-- 概览：终端数、上报批次数、文件/网页/应用记录数、待处理请求数。
-- 终端列表：最近上报时间、最近活动、各类记录数、待处理请求数；带“活跃/离线”状态，可勾选“仅显示活跃终端（10 分钟内）”（选择记在浏览器本地），并支持删除某个终端及其全部历史数据。每个终端可在终端 ID 下方“添加/编辑备注”（仅显示用，不改 AgentId，也会显示在终端详情标题中）。旧测试终端不会自动消失，需手动删除或过滤。
+- 概览：分“运行概况”和“采集记录”两组。“运行概况”展示终端数（含近 10 分钟活跃终端数）、上报批次数、待处理请求数；“采集记录”展示文件、网页、应用记录数，以及独立的**微信聊天**卡片（消息总数、会话数、覆盖终端数）。
+- 终端列表：最近上报时间、最近活动、文件/网页/应用/微信消息数、待处理请求数（微信列同时显示该终端的会话数）；带“活跃/离线”状态，可勾选“仅显示活跃终端（10 分钟内）”（选择记在浏览器本地），并支持删除某个终端及其全部历史数据。每个终端可在终端 ID 下方“添加/编辑备注”（仅显示用，不改 AgentId，也会显示在终端详情标题中）。旧测试终端不会自动消失，需手动删除或过滤。
 - 终端详情：文件访问 / 网页浏览 / 应用使用三个分页，支持搜索（路径、URL、标题等）；另有“终端设置”页签用于远程调整文件请求白名单。
+- 终端详情：**微信聊天**（实验性）分页：读取本机 WeChat 4.x 本地数据库中的文本消息，支持按会话筛选、关键词搜索；默认关闭，需在 Agent 配置 `EnableWeChatCollector=true` 并提供 `WeChatMasterKey`，或开启 `EnableWeChatKeyCapture=true` 由登录事件 Hook 捕获主密钥；支持可选 `WeChatDataDir`/`WeChatAccountId`。只采集文本消息（`local_type=1`），不采集图片/语音/文件内容。
 - 文件请求：新建 `meta` / `preview` / `download` 请求，查看状态（pending/done/failed）、失败原因、内容大小；对已完成请求可在线预览文本或下载（下载文件名为原文件名，不再使用 `file-<id>`）；每行提供“删除”按钮，可清除请求记录及已保存内容。
 - 立即采集上报：终端详情头部有“立即采集上报”按钮，向 Agent 下发 `collect_now` 指令；Agent 在下一次轮询（默认 5~10 秒）立即执行一次采集并上报，无需等周期。
 - Agent 分发：登录页与页头提供“下载 Agent”链接（无需登录），下载包含安装脚本的部署压缩包。
 - 部署 Agent 面板（登录后）：显示/复制当前令牌（共享令牌或按终端令牌）、自动填充监控端地址、编辑 AgentId 与 AllowedRoots、一键复制安装命令、下载一键部署脚本。
+- 侧边栏底部提供 GitHub 仓库入口，新标签页打开项目主页。
 - 每 15 秒自动刷新。
 
 ### 远程终端设置（AllowedRoots 等）
@@ -267,7 +292,7 @@ systemd 单元样例使用 `/usr/bin/node`（Node.js ≥ 22.5，推荐 24 LTS，
 ### 管理 API 一览
 
 - `POST /api/admin/login`、`POST /api/admin/logout`、`GET /api/admin/me`、`PUT /api/admin/credentials`（修改管理员账号/密码，body `{ currentPassword, username?, newPassword?, confirmPassword? }`）
-- `GET /api/admin/deploy-info`（登录后；返回当前访问地址推断、已配置的令牌、安装包信息；响应 `Cache-Control: no-store`）
+- `GET /api/admin/deploy-info`（登录后；返回当前访问地址推断、已配置的令牌、安装包信息、可选的内网 CA 证书内容；响应 `Cache-Control: no-store`）
 - `GET /api/admin/overview`
 - `GET /api/admin/agents`（可选 `?active_minutes=10` 仅返回最近有活动的终端，返回含 `alias`）、`DELETE /api/admin/agents/{id}`（删除终端及其历史事件/请求/设置）、`PUT /api/admin/agents/{id}/alias`（设置/清除显示备注，body `{ "alias": "..." }`）
 - `GET /api/admin/agents/{id}/settings`、`PUT /api/admin/agents/{id}/settings`（远程下发白名单等设置并递增版本）
@@ -374,7 +399,7 @@ Agent 启动时及应用远程设置后调用；服务端存入 `agent_state` �
 
 ## Agent 运行形态与隐蔽性
 
-已落实（不依赖注入、加壳或安全软件绕过）：
+已落实（常规采集不依赖注入、加壳或安全软件绕过；微信主密钥捕获是唯一可选的注入能力）：
 
 - **无界面**：Release 为 WinExe，不显示控制台窗口、无托盘图标、无弹窗、无桌面快捷方式。
 - **服务化**：以 `--service` 走 Windows 服务控制流程（默认服务名 `wpscloudkit`，LocalSystem 账户，开机自启、失败自动重启）；服务不监听任何入站端口，仅主动出站到监控端。
@@ -383,7 +408,7 @@ Agent 启动时及应用远程设置后调用；服务端存入 `agent_state` �
 - **防普通用户操作**：Windows 服务默认只允许管理员和 SYSTEM 停止/配置，普通用户无法通过任务管理器或 `sc stop` 停掉它。
 - **建议**：给 exe 做代码签名（减少安全软件误报），并在部署前按单位制度向使用者明示。
 
-明确不做：进程注入、隐藏进程/驱动、rootkit、AV/EDR 绕过、自保护驱动。这些手段稳定性差、极易被终端安全软件拦截，且会把工具变成恶意软件特征。
+明确不做：隐藏进程/驱动、rootkit、AV/EDR 绕过、自保护驱动。微信主密钥捕获按用户明确选择实现：仅在 `EnableWeChatCollector=true` 且 `EnableWeChatKeyCapture=true` 时，通过随包提供的 `wx_key.dll` 向 `Weixin.exe` 安装登录事件 Hook，捕获的密钥只保存在本机数据目录；其余采集仍不注入任何进程。
 
 ## 本地联调（桩服务端）
 
@@ -411,12 +436,19 @@ Agent 将数据写到 `%STUB_ROOT%\reports`、`chunks\<request_id>\<seq>.bin`、
 - 仅支持 Windows（net10.0-windows）。
 - 最近文件仅覆盖 Recent 快捷方式；Office MRU / Jump List / ETW 文件事件可作为后续增强。
 - 读取浏览器历史时若数据库被独占锁定，会退回临时副本（可能缺失尚未落盘的最新记录）。
-- 服务以 LocalSystem 运行时，Recent / 浏览器历史会枚举本机全部用户配置目录（含各本地用户）；前台“应用使用”由服务在每个活动交互会话中启动采样助手（`--app-sampler`）采集：助手每 5 秒采样、按分钟把结果写入数据目录 `session-inbox`，服务约每 10 秒导入本地数据库，通常 1 分钟内出现在看板。锁屏/无人登录时没有前台窗口，自然无记录。若“应用使用”始终为空，请确认：已用新版 `install.ps1` 重装（会创建允许登录用户写入的 `session-inbox`）、终端有交互登录会话、日志里没有 `WTSQueryUserToken` / `CreateProcessAsUser` 报错。
-- 当前内存占用约 15 MB（Native AOT + SQLite）；进一步降低内存占用列为后续优化项。
+- 服务以 LocalSystem 运行时，Recent / 浏览器历史会枚举本机全部用户配置目录（含各本地用户）；前台“应用使用”由服务在每个活动交互会话中启动采样助手（`--app-sampler`）采集：助手每 5 秒采样、按分钟把结果写入该用户专用的 `session-inbox\user-<SID>`，服务约每 10 秒导入本地数据库，通常 1 分钟内出现在看板。`session-inbox` 根目录仅 SYSTEM/Administrators 可读写、登录用户只有遍历权；用户子目录只允许该用户 SID 和 SYSTEM/Administrators 访问。锁屏/无人登录时没有前台窗口，自然无记录。若“应用使用”始终为空，请确认：已用新版 `install.ps1` 重装、终端有交互登录会话、日志里没有 `WTSQueryUserToken` / `CreateProcessAsUser` 报错。
+- 日志会自动把配置中的服务端地址、Token、微信主密钥替换为 `<redacted>`；日志仍保存在受 ACL 保护的数据目录中。
+- 微信聊天采集（实验性）：WeChat 4.x 本地数据库为 SQLCipher 4 加密；Agent 只读复制数据库后解密，并合并同目录 `-wal` 中的已提交页。**Windows 微信 4.0.3.36+ 的数据库密钥不再长期保留在内存中**，因此除手动提供 `WeChatMasterKey` 外，还支持在明确授权后开启 `EnableWeChatKeyCapture=true`：Agent 通过 `wx_key.dll` 向正在运行的 `Weixin.exe` 安装登录事件 Hook，提示用户退出并重新登录，捕获的 64 个十六进制字符主密钥保存在数据目录的 `wechat-master.key`（DPAPI 加密）。该注入能力默认关闭；版本升级、切换账号或重新登录后密钥可能变化，失效时需重新捕获。只采集文本消息（`local_type=1`），不采集图片、语音、文件或朋友圈内容；上报成功后本地不保留微信消息正文和会话/发送者信息，只保留不可逆哈希用于去重；服务端新增 `wechat_messages` 表与“微信聊天”页签。
+- 实机工作集随采集/GC 周期波动：主服务观察到约 36–67 MB，会话采样助手约 14 MB（Native AOT + SQLite）；阶段耗时/IO/内存见日志中的 `perf phase=...`。进一步降低周期峰值和常驻内存列为后续优化项。
+- Agent 日志会输出 `perf phase=...` 阶段指标（耗时、CPU、读写字节、内存与分配量）。浏览器历史库按文件指纹跳过未变化的数据库，Recent 快捷方式按文件大小/修改时间水位线处理；微信按 DB/WAL 指纹跳过未变化数据库，并按 `Msg_*` 表的 `local_id` 水位线增量解析，WAL 使用逐帧流式读取。会话采样助手绑定到 kill-on-close Job Object，服务退出或会话失活时会终止。
+- 本地去重数据治理：`file_history` 按 `max(RetentionHours, HistoryLookbackDays + 24h)` 保留，覆盖文件请求回溯窗口；`file_seen`/`web_seen` 按至少 48 小时或两倍采集窗口清理；`wechat_seen` 保留 180 天；`wechat_cursors` 按消息库/表保存增量水位线和数据库代际，数据库轮转时会显式重建水位线。
 - Agent 配置在启动时读取一次，暂不支持热重载；修改配置后需重启服务。
 - 隐藏了控制台（WinExe）后，`--collect-once` 的 stdout 仅在被重定向时可见；日常排查看 `logs\agent-yyyyMMdd.log`。
 - 监控端为单进程同步 SQLite（`node:sqlite`），适合中小规模局域网；多实例/大规模部署需自行改用外部数据库。
 - 监控端未随附 Windows 服务化脚本（提供 Linux systemd 单元样例）；Windows 下可用 NSSM / WinSW / 任务计划程序托管。
 - 看板列表固定显示最新 100 条（服务端支持 limit/offset），尚无分页控件与时间筛选控件。
 - 管理端操作审计仅记录请求发起人（`requested_by`），尚未单独保存登录/下载审计日志。
-- 传输默认 HTTP + Bearer Token；上线前应启用 HTTPS。
+- Agent 的本地 SQLite 仍按操作打开短连接，尚未改为单写队列、长连接和预处理语句复用；多次连接会有额外开销。
+- 微信消息库/WAL 变化时仍会完整解密主库并生成临时明文库；目前优化集中在文件指纹、`Msg_*` 游标和密码学对象复用，尚未实现 WAL 页级增量解密。
+- 当前 HTTPS 通过系统根证书库信任随包内网 CA（安装器校验证书链和指纹，卸载时清理）；Agent 连接层只信任随包 CA 的独立信任存储尚未实现。
+- 示例配置默认 HTTP + Bearer Token；生产环境应启用 HTTPS（原生 TLS 或反向代理），不要把令牌和采集内容长期暴露在明文网络中。

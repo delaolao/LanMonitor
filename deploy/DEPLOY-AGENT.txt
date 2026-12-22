@@ -4,6 +4,8 @@ wpscloudkit 部署说明（Windows）
 文件清单
   wpscloudkit.exe        Agent 主程序（Native AOT，免 .NET 运行时）
   e_sqlite3.dll          SQLite 原生库
+  native\wx_key.dll      微信登录事件 Hook（仅 EnableWeChatKeyCapture=true 时使用）
+  native\lanmonitor-ca.crt  内网 CA 证书（仅 HTTPS 安装且校验通过时导入受信任根证书）
   install.ps1            安装脚本（复制文件、写配置、注册并启动服务）
   install.cmd            install.ps1 的包装脚本（自动绕过 PowerShell 执行策略限制）
   uninstall.ps1          卸载脚本（加 -Purge 同时删除数据目录）
@@ -16,15 +18,19 @@ wpscloudkit 部署说明（Windows）
   3. 执行（任选一种；参数说明见下文，<监控端IP> 与 <令牌> 换成实际值）：
      a) PowerShell 中临时绕过执行策略后直接运行（多目录参数更方便）：
         Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
-        .\install.ps1 -ServerUrl "http://<监控端IP>:9527" -Token "<令牌>" -AgentId "PC-001" -AllowedRoots "C:\Users"
+        .\install.ps1 -ServerUrl "https://<监控端IP>:9527" -Token "<令牌>" -AgentId "PC-001" -AllowedRoots "C:\Users"
+        （需要启用微信聊天采集并采用 Hook 抓主密钥时，追加 -EnableWeChat -EnableWeChatKeyCapture）
      b) 或直接运行包装脚本（内部已用 -ExecutionPolicy Bypass 调起 install.ps1）：
-        .\install.cmd -ServerUrl "http://<监控端IP>:9527" -Token "<令牌>" -AgentId "PC-001" -AllowedRoots "C:\Users"
+        .\install.cmd -ServerUrl "https://<监控端IP>:9527" -Token "<令牌>" -AgentId "PC-001" -AllowedRoots "C:\Users"
      若提示脚本“未签名/禁止运行”，就是 PowerShell 执行策略拦截，用上面的方式 a 或 b 即可，
      不要直接双击/运行未加绕过参数的 .\install.ps1。
   4. 成功后服务名 wpscloudkit（默认；自动启动、失败自动重启）。
+     若安装包内包含 native\lanmonitor-ca.crt，且 ServerUrl 为 HTTPS，安装脚本会先校验证书链与 CA 指纹，
+     再导入 LocalMachine 受信任根证书；证书 SAN 必须包含实际访问的监控端 IP。HTTP 安装不会导入 CA。
+     卸载时默认在不存在其他 wpscloudkit 服务的情况下移除该 CA，可用 -KeepTrustedCa 保留。
 
 更省事的方式（不用手抄令牌）
-  登录监控端网页（http://<监控端IP>:9527/）→ 打开“部署 Agent（Windows）”面板：
+  登录监控端网页（https://<监控端IP>:9527/）→ 打开“部署 Agent（Windows）”面板：
     - 面板会显示当前配置的令牌（默认隐藏，可点“显示”），并自动填入当前访问地址；
     - 填好 AgentId 和允许读取的目录后，可直接点“复制安装命令”；
     - 或者点“下载一键部署脚本”得到 deploy-<AgentId>.ps1，把它拷到终端后，
@@ -34,7 +40,7 @@ wpscloudkit 部署说明（Windows）
 
 参数说明
   -ServerUrl（必填）
-      监控端地址，例如 http://192.168.3.160:9527；监控端端口默认 9527。
+      监控端地址，例如 https://<监控端IP>:9527；监控端端口默认 9527。
 
   -Token（必填）
       终端令牌，必须与监控端 server.json 中的配置一致，否则上报返回 401。
@@ -47,8 +53,9 @@ wpscloudkit 部署说明（Windows）
         [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
         [Convert]::ToBase64String($bytes).Replace('+','-').Replace('/','_').TrimEnd('=')
       把生成结果同时写入监控端的 server.json（SharedAgentToken 或 AgentTokens）和这里的 -Token。
-      令牌以明文保存在 agent.json 与 server.json 中，请限制配置文件访问权限；
-      Token 通过 Authorization 头明文传输，跨网段使用请前置 HTTPS。
+       令牌在 server.json 中为明文；Agent 端 agent.json 中的 Token 由 Windows DPAPI 加密保存；
+       请限制配置文件访问权限；本产品支持内置 HTTPS（TlsCert/TlsKey），
+       跨网段使用必须启用 HTTPS 或置于反向代理之后。
 
   -AgentId（可选）
       终端标识，省略时默认使用本机计算机名（$env:COMPUTERNAME，例如 DESKTOP-63C72T3）。
@@ -76,7 +83,7 @@ wpscloudkit 部署说明（Windows）
     轮询间隔内自动生效并持久化，无需重启服务；旧版 Agent 不支持）。
   - 服务以 LocalSystem 运行时，Recent/浏览器历史会枚举本机所有用户配置目录（含各本地用户）；
     前台“应用使用”由服务在活动交互会话中启动采样助手（--app-sampler）完成：每 5 秒采样、按分钟写入
-    数据目录的 session-inbox，服务约每 10 秒导入；通常 1 分钟内可在看板看到记录。锁屏/无人登录时无前台窗口。
+    该用户专用的 session-inbox\user-<SID>，服务约每 10 秒导入；通常 1 分钟内可在看板看到记录。锁屏/无人登录时无前台窗口。
 
 命名与安装目录（可选）
   - 默认：服务名 wpscloudkit、显示名 wpscloudkit、进程/可执行文件名 wpscloudkit.exe、
@@ -96,7 +103,25 @@ wpscloudkit 部署说明（Windows）
       .\uninstall.ps1 -ServiceName "EndpointSvc" -InstallDir "C:\Program Files\EndpointSvc" -DataDir "C:\ProgramData\EndpointSvc"
   - 安装目录只保留运行时文件（exe、e_sqlite3.dll 等）；install.ps1 / uninstall 脚本 / README.txt / agent.sample.json
     不再被复制到 Program Files，旧版本留下的这些文件会在升级安装时自动清理。
-  - 真正的配置在数据目录的 agent.json（默认 C:\ProgramData\wpscloudkit\agent.json），目录权限只有
-    SYSTEM 与 Administrators 可访问；Token 仍以明文保存在该文件中（受目录 ACL 保护）。
-  - 数据目录下 data\session-inbox 由 install.ps1 授予“已认证用户”修改权限，仅用于登录用户会话写入
-    前台应用采样记录；其余数据目录仍只有 SYSTEM/Administrators 可访问。
+   - 真正的配置在数据目录的 agent.json（默认 C:\ProgramData\wpscloudkit\agent.json），目录权限只有
+     SYSTEM 与 Administrators 可访问；Token 和 WeChatMasterKey 使用 Windows DPAPI 加密保存，
+     安装脚本安装时会执行 wpscloudkit.exe --protect-config 自动加密（需要修改明文后可重新执行该命令）。
+  - 数据目录下 data\session-inbox 根目录只有 SYSTEM/Administrators 可读写，登录用户仅保留遍历权；
+    每个交互用户使用 session-inbox\user-<SID> 子目录，仅该用户与 SYSTEM/Administrators 可读写。
+
+微信聊天采集（可选，实验性）
+  - 默认关闭。需要在数据目录的 agent.json 中配置：
+      "EnableWeChatCollector": true,
+      "WeChatDataDir": "G:\\WeChatStorage\\xwechat_files",   （留空自动探测常见目录）
+      "WeChatAccountId": "wxid_xxx",                         （留空按 global_config/最近活跃账号）
+      "WeChatMasterKey": "<64 位十六进制主密钥>",
+      "EnableWeChatKeyCapture": true,                        （明确授权后启用登录事件 Hook）
+      "WeChatKeyFile": "",                                   （留空使用数据目录下 wechat-master.key）
+      "WeChatPollSeconds": 60
+  - WeChat 4.x 的 SQLCipher 4 数据库需要该主密钥才能解密；Windows 微信 4.0.3.36 及之后版本
+    的密钥不会长期驻留内存。可手动填入 WeChatMasterKey，或在用户明确授权后开启
+    EnableWeChatKeyCapture：Agent 通过 native\wx_key.dll 向 Weixin.exe 安装登录事件 Hook，
+    此时需要按提示退出微信并重新登录一次以触发密钥事件。
+  - 捕获的主密钥只保存在本机数据目录的 wechat-master.key（可由 WeChatKeyFile 指定，DPAPI 加密），不上传服务端。
+  - 只采集文本消息（local_type=1），自动合并已提交的 -wal 页；上报成功后本地不保留正文/会话/发送者信息，只保留去重哈希；不采集图片/语音/文件。
+  - 主密钥失效（换账号、重新登录、微信升级）时采集会自动跳过；修改 agent.json 后重启服务。

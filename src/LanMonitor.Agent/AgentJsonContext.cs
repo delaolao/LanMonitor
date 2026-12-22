@@ -8,6 +8,7 @@ namespace LanMonitor.Agent;
 [JsonSerializable(typeof(RequestResult))]
 [JsonSerializable(typeof(RemoteSettings))]
 [JsonSerializable(typeof(AgentStatePayload))]
+[JsonSerializable(typeof(WechatUploadPayload))]
 internal partial class AgentJsonContext : JsonSerializerContext
 {
 }

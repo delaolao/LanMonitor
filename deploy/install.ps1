@@ -13,17 +13,131 @@ param(
     [string]$DataDir = "$env:ProgramData\wpscloudkit",
     [string[]]$AllowedRoots = @("$env:SystemDrive\Users"),
     [string[]]$ReportTimes = @("08:00"),
-    [int]$ReportIntervalMinutes = 5
+    [int]$ReportIntervalMinutes = 5,
+    [switch]$EnableWeChat,
+    [switch]$EnableWeChatKeyCapture,
+    [string]$TrustedCaThumbprint = "AD8489C98E139DB63DA13A13014C28E1A147C9D7"
 )
 
 $ErrorActionPreference = "Stop"
 $sourceExeName = "wpscloudkit.exe"
+
+function Test-LanMonitorServerCertificate {
+    param(
+        [Parameter(Mandatory = $true)][Uri]$ServerUri,
+        [Parameter(Mandatory = $true)][System.Security.Cryptography.X509Certificates.X509Certificate2]$CaCert
+    )
+
+    $script:lmServerCertificate = $null
+    $script:lmServerSslErrors = [System.Net.Security.SslPolicyErrors]::None
+    $tcp = [System.Net.Sockets.TcpClient]::new()
+    try {
+        $tcp.Connect($ServerUri.Host, $ServerUri.Port)
+        $callback = [System.Net.Security.RemoteCertificateValidationCallback]{
+            param($sender, $certificate, $chain, $sslPolicyErrors)
+            $script:lmServerCertificate =
+                [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($certificate)
+            $script:lmServerSslErrors = $sslPolicyErrors
+            return $true
+        }
+        $ssl = [System.Net.Security.SslStream]::new($tcp.GetStream(), $false, $callback)
+        try {
+            $ssl.AuthenticateAsClient(
+                $ServerUri.Host,
+                $null,
+                [System.Security.Authentication.SslProtocols]::Tls12,
+                $false)
+            if (-not $script:lmServerCertificate) {
+                return $false
+            }
+
+            $nameMismatch = [int][System.Net.Security.SslPolicyErrors]::RemoteCertificateNameMismatch
+            if (([int]$script:lmServerSslErrors -band $nameMismatch) -ne 0) {
+                return $false
+            }
+
+            $chain = [System.Security.Cryptography.X509Certificates.X509Chain]::new()
+            try {
+                $chain.ChainPolicy.RevocationMode =
+                    [System.Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck
+                $chain.ChainPolicy.VerificationFlags =
+                    [System.Security.Cryptography.X509Certificates.X509VerificationFlags]::AllowUnknownCertificateAuthority
+                [void]$chain.ChainPolicy.ExtraStore.Add($CaCert)
+                if (-not $chain.Build($script:lmServerCertificate)) {
+                    return $false
+                }
+
+                $root = $chain.ChainElements[$chain.ChainElements.Count - 1].Certificate
+                if (-not $root -or $root.Thumbprint -ne $CaCert.Thumbprint) {
+                    return $false
+                }
+
+                foreach ($status in $chain.ChainStatus) {
+                    $okStatus = (
+                        $status.Status -eq
+                            [System.Security.Cryptography.X509Certificates.X509ChainStatusFlags]::NoError -or
+                        $status.Status -eq
+                            [System.Security.Cryptography.X509Certificates.X509ChainStatusFlags]::UntrustedRoot
+                    )
+                    if (-not $okStatus) {
+                        return $false
+                    }
+                }
+
+                return $true
+            } finally {
+                $chain.Dispose()
+            }
+        } finally {
+            $ssl.Dispose()
+        }
+    } finally {
+        $tcp.Dispose()
+        if ($script:lmServerCertificate) {
+            $script:lmServerCertificate.Dispose()
+            $script:lmServerCertificate = $null
+        }
+    }
+}
 
 if ([string]::IsNullOrWhiteSpace($ServiceName) -or $ServiceName -match '[\s\\/"]') {
     throw "ServiceName 非法：$ServiceName"
 }
 if ([string]::IsNullOrWhiteSpace($ExeFileName) -or $ExeFileName -match '[\\/"]' -or $ExeFileName -notmatch '\.exe$') {
     throw "ExeFileName 必须是单独的 .exe 文件名（不含路径）：$ExeFileName"
+}
+
+try {
+    $serverUri = [Uri]$ServerUrl
+} catch {
+    throw "ServerUrl 不是合法的绝对 URL：$ServerUrl"
+}
+if ($serverUri.Scheme -ne "http" -and $serverUri.Scheme -ne "https") {
+    throw "ServerUrl 只支持 http:// 或 https://：$ServerUrl"
+}
+
+$trustedCaSourcePath = Join-Path (Join-Path $SourceDir "native") "lanmonitor-ca.crt"
+$installTrustCa = $false
+if ($serverUri.Scheme -eq "https") {
+    if (-not (Test-Path -LiteralPath $trustedCaSourcePath)) {
+        Write-Host "安装包未包含 lanmonitor-ca.crt；跳过 CA 导入（仅适用于服务端使用公开受信任 CA 的情况）。"
+    } else {
+        $caCert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($trustedCaSourcePath)
+        try {
+            if ($caCert.Thumbprint -ne $TrustedCaThumbprint) {
+                throw "安装包内 CA 证书指纹不匹配：$($caCert.Thumbprint)（期望 $TrustedCaThumbprint）。"
+            }
+            if (-not (Test-LanMonitorServerCertificate -ServerUri $serverUri -CaCert $caCert)) {
+                throw "无法验证 $($serverUri.Host):$($serverUri.Port) 的 HTTPS 证书链由安装包内 CA 签发，已停止安装。"
+            }
+            $installTrustCa = $true
+            Write-Host "HTTPS 证书链校验通过。"
+        } finally {
+            $caCert.Dispose()
+        }
+    }
+} else {
+    Write-Host "ServerUrl 不是 HTTPS，跳过 CA 根证书导入。"
 }
 
 $sourceExe = Join-Path $SourceDir $sourceExeName
@@ -96,6 +210,25 @@ Get-ChildItem -LiteralPath $SourceDir -File | Where-Object {
 }
 Copy-Item -LiteralPath $sourceExe -Destination $targetExePath -Force
 
+# 原生 Hook 组件（wx_key.dll）位于发布目录 native 下，需要随 Agent 一起安装。
+$sourceNative = Join-Path $SourceDir "native"
+if (Test-Path -LiteralPath $sourceNative) {
+    $targetNative = Join-Path $InstallDir "native"
+    New-Item -ItemType Directory -Force -Path $targetNative | Out-Null
+    Get-ChildItem -LiteralPath $sourceNative -File | Where-Object {
+        $_.Extension -ne ".pdb" -and $_.Name -ne "README.md"
+    } | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $targetNative $_.Name) -Force
+    }
+
+    if ($installTrustCa) {
+        & certutil.exe -addstore -f Root $trustedCaSourcePath | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "导入内网 CA 证书失败（certutil 退出码 $LASTEXITCODE）。"
+        }
+    }
+}
+
 $dataPath = Join-Path $DataDir "data"
 $configPath = Join-Path $DataDir "agent.json"
 $config = [ordered]@{
@@ -112,6 +245,13 @@ $config = [ordered]@{
         EnableFileCollector    = $true
         EnableWebCollector     = $true
         EnableAppCollector     = $true
+        EnableWeChatCollector  = [bool]$EnableWeChat
+        WeChatDataDir          = ""
+        WeChatAccountId        = ""
+        WeChatMasterKey        = ""
+        EnableWeChatKeyCapture = [bool]$EnableWeChatKeyCapture
+        WeChatKeyFile          = ""
+        WeChatPollSeconds      = 60
         WindowTitleMaxLength   = 200
         FileRequests           = [ordered]@{
             Enabled              = $true
@@ -130,17 +270,25 @@ $config = [ordered]@{
 $json = $config | ConvertTo-Json -Depth 8
 [System.IO.File]::WriteAllText($configPath, $json, (New-Object System.Text.UTF8Encoding($false)))
 
+# Token / 微信主密钥使用 Windows DPAPI（LocalMachine + 应用 entropy）加密后落盘。
+& $targetExePath --protect-config --config $configPath | Out-Null
+if ($LASTEXITCODE -ne 0) {
+    throw "保护 Agent 配置中的敏感信息失败（--protect-config 退出码 $LASTEXITCODE）。"
+}
+
 # 配置目录仅允许 SYSTEM 与 Administrators 访问（SID 写法避免系统语言差异）
 & icacls $DataDir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null
 if ($LASTEXITCODE -ne 0) {
     throw "设置 $DataDir 访问权限失败（icacls 退出码 $LASTEXITCODE）。"
 }
 
-# 会话应用采样收件箱：服务（SYSTEM）与管理员可读写，交互登录用户可写入采样记录
+# 会话应用采样收件箱根目录：仅服务/管理员可读写；登录用户仅有遍历权。
+# 每个交互用户的采样子目录由 SessionAppBridge 创建并仅授权该用户 SID。
 $inboxPath = Join-Path $dataPath "session-inbox"
 New-Item -ItemType Directory -Force -Path $dataPath | Out-Null
 New-Item -ItemType Directory -Force -Path $inboxPath | Out-Null
-& icacls $inboxPath /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-11:(OI)(CI)M" | Out-Null
+& icacls $inboxPath /inheritance:r /remove "*S-1-5-11" | Out-Null
+& icacls $inboxPath /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-11:(X)" | Out-Null
 if ($LASTEXITCODE -ne 0) {
     throw "设置 $inboxPath 访问权限失败（icacls 退出码 $LASTEXITCODE）。"
 }

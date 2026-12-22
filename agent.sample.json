@@ -12,6 +12,13 @@
     "EnableFileCollector": true,
     "EnableWebCollector": true,
     "EnableAppCollector": true,
+    "EnableWeChatCollector": false,
+    "WeChatDataDir": "",
+    "WeChatAccountId": "",
+    "WeChatMasterKey": "",
+    "EnableWeChatKeyCapture": false,
+    "WeChatKeyFile": "",
+    "WeChatPollSeconds": 60,
     "WindowTitleMaxLength": 200,
     "FileRequests": {
       "Enabled": true,

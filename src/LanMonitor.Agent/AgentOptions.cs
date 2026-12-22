@@ -35,6 +35,30 @@ public sealed class AgentOptions
     public bool EnableWebCollector { get; set; } = true;
     public bool EnableAppCollector { get; set; } = true;
 
+    /// <summary>是否启用微信聊天文本采集（默认关闭）。</summary>
+    public bool EnableWeChatCollector { get; set; } = false;
+
+    /// <summary>WeChat 4.x 数据根目录（xwechat_files 的绝对路径）；留空时自动探测常见路径。</summary>
+    public string WeChatDataDir { get; set; } = "";
+
+    /// <summary>指定微信账号目录/wxid；留空时从 global_config 或最近活跃账号自动选择。</summary>
+    public string WeChatAccountId { get; set; } = "";
+
+    /// <summary>微信 4.x SQLCipher 主密钥（64 个十六进制字符）。</summary>
+    public string WeChatMasterKey { get; set; } = "";
+
+    /// <summary>
+    /// 未提供主密钥时，是否允许向本机 Weixin.exe 安装登录事件 Hook 以捕获主密钥。
+    /// 仅在用户明确授权后开启。
+    /// </summary>
+    public bool EnableWeChatKeyCapture { get; set; } = false;
+
+    /// <summary>主密钥文件路径；留空时使用数据目录下的 wechat-master.key。</summary>
+    public string WeChatKeyFile { get; set; } = "";
+
+    /// <summary>微信采集轮询间隔（秒）。</summary>
+    public int WeChatPollSeconds { get; set; } = 60;
+
     /// <summary>前台窗口标题最大长度。</summary>
     public int WindowTitleMaxLength { get; set; } = 200;
 
@@ -42,6 +66,17 @@ public sealed class AgentOptions
 
     public string EffectiveAgentId =>
         string.IsNullOrWhiteSpace(AgentId) ? Environment.MachineName : AgentId.Trim();
+
+    public string EffectiveWeChatKeyFile
+    {
+        get
+        {
+            var path = string.IsNullOrWhiteSpace(WeChatKeyFile)
+                ? Path.Combine(EffectiveDataDir, "wechat-master.key")
+                : WeChatKeyFile;
+            return Path.GetFullPath(path);
+        }
+    }
 
     public string EffectiveDataDir
     {

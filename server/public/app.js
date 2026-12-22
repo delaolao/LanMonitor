@@ -11,6 +11,7 @@ const state = {
   requests: [],
   deployEntries: [],
   deployPackageAvailable: false,
+  deployCaCertBase64: '',
 };
 
 // ---------- 主题：浅色 / 深色 / 系统 ----------
@@ -88,6 +89,11 @@ function fmtTime(ts) {
   const d = new Date(ts);
   if (Number.isNaN(d.getTime())) return String(ts);
   return d.toLocaleString('zh-CN', { hour12: false });
+}
+
+function fmtInt(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n.toLocaleString('zh-CN') : String(value ?? '');
 }
 
 function showToast(msg) {
@@ -168,6 +174,7 @@ $('#login-form').addEventListener('submit', async (ev) => {
     $('#login-pass').value = '';
     showApp();
     await refreshAll();
+    await loadDeployInfo();
   } catch (e) {
     errEl.textContent = e.message;
   }
@@ -178,25 +185,47 @@ $('#btn-logout').addEventListener('click', async () => {
   showLogin();
 });
 
-$('#btn-refresh').addEventListener('click', () => {
-  refreshAll().catch((e) => showToast(e.message));
-});
-
 // ---------- 概览与终端 ----------
+
+function statCard(label, value, { className = '', meta = '' } = {}) {
+  return `<div class="card stat ${className}">
+    <div class="num">${esc(fmtInt(value))}</div>
+    <div class="label">${esc(label)}</div>
+    ${meta ? `<div class="stat-meta">${esc(meta)}</div>` : ''}
+  </div>`;
+}
 
 async function refreshOverview() {
   const o = await api('/api/admin/overview');
-  const cards = [
-    ['终端数', o.agents],
-    ['上报批次', o.reports],
-    ['文件记录', o.fileEvents],
-    ['网页记录', o.webEvents],
-    ['应用记录', o.appUsage],
-    ['待处理请求', o.pendingRequests],
-  ];
-  $('#overview').innerHTML = cards
-    .map(([label, num]) => `<div class="card stat"><div class="num">${esc(num)}</div><div class="label">${esc(label)}</div></div>`)
-    .join('');
+  const activeAgents = Number(o.activeAgents) || 0;
+  const wechatChats = Number(o.wechatChats) || 0;
+  const wechatAgents = Number(o.wechatAgents) || 0;
+  const wechatMeta = wechatChats > 0
+    ? `${fmtInt(wechatChats)} 个会话 · ${fmtInt(wechatAgents)} 台终端`
+    : '尚未采集到微信消息';
+  const opsCards = [
+    statCard('终端数', o.agents, { meta: `${fmtInt(activeAgents)} 台活跃` }),
+    statCard('上报批次', o.reports),
+    statCard('待处理请求', o.pendingRequests, {
+      className: Number(o.pendingRequests) > 0 ? 'stat-warn' : '',
+    }),
+  ].join('');
+  const dataCards = [
+    statCard('文件记录', o.fileEvents),
+    statCard('网页记录', o.webEvents),
+    statCard('应用记录', o.appUsage),
+    statCard('微信聊天', o.wechatMessages, { className: 'stat-wechat', meta: wechatMeta }),
+  ].join('');
+
+  $('#overview').innerHTML = `
+    <section class="overview-block" aria-label="运行概况">
+      <div class="overview-head"><h2>运行概况</h2><span class="muted small">终端接入与上报</span></div>
+      <div class="cards cards-ops">${opsCards}</div>
+    </section>
+    <section class="overview-block" aria-label="采集记录">
+      <div class="overview-head"><h2>采集记录</h2><span class="muted small">按数据类型汇总</span></div>
+      <div class="cards cards-data">${dataCards}</div>
+    </section>`;
 }
 
 async function refreshAgents() {
@@ -218,17 +247,18 @@ async function refreshAgents() {
     <td><span class="badge ${active ? 'badge-online' : 'badge-offline'}">${active ? '活跃' : '离线'}</span></td>
     <td>${esc(a.lastReportAt ? fmtTime(a.lastReportAt) : '从未上报')}</td>
     <td title="${esc(a.lastIp || '')}">${esc(fmtTime(a.lastSeen))}</td>
-    <td>${esc(a.files)}</td>
-    <td>${esc(a.web)}</td>
-    <td>${esc(a.apps)}</td>
-    <td>${esc(a.pendingRequests)}</td>
+    <td class="num-cell">${esc(fmtInt(a.files))}</td>
+    <td class="num-cell">${esc(fmtInt(a.web))}</td>
+    <td class="num-cell">${esc(fmtInt(a.apps))}</td>
+    <td class="num-cell">${esc(fmtInt(a.wechat))}${Number(a.wechatChats) > 0 ? `<div class="cell-sub">${esc(fmtInt(a.wechatChats))} 个会话</div>` : ''}</td>
+    <td class="num-cell">${esc(fmtInt(a.pendingRequests))}</td>
     <td class="row-actions">
       <button class="btn-open" data-agent="${esc(a.agentId)}">查看</button>
       <button class="btn-delete-agent" data-agent="${esc(a.agentId)}">删除</button>
     </td>
   </tr>`;
   }).join('');
-  $('#agents-body').innerHTML = rows || '<tr><td colspan="9" class="muted">暂无终端</td></tr>';
+  $('#agents-body').innerHTML = rows || '<tr><td colspan="10" class="muted">暂无终端</td></tr>';
   document.querySelectorAll('.btn-open').forEach((b) =>
     b.addEventListener('click', () => openHost(b.dataset.agent)));
   document.querySelectorAll('.btn-alias').forEach((b) =>
@@ -311,7 +341,7 @@ $('#btn-sync-agent').addEventListener('click', async () => {
     showToast('已下发采集指令，终端轮询后立即采集并上报（约 10 秒）');
     setTimeout(() => {
       refreshAll().catch(() => {});
-      if (state.currentAgent && ['files', 'web', 'apps', 'requests'].includes(state.currentTab)) {
+      if (state.currentAgent && ['files', 'web', 'apps', 'wechat', 'requests'].includes(state.currentTab)) {
         loadHostData().catch(() => {});
       }
     }, 12000);
@@ -324,8 +354,9 @@ function switchTab(tab) {
   state.currentTab = tab;
   document.querySelectorAll('#tabs .tab').forEach((b) =>
     b.classList.toggle('active', b.dataset.tab === tab));
-  const isEventTab = tab === 'files' || tab === 'web' || tab === 'apps';
+  const isEventTab = tab === 'files' || tab === 'web' || tab === 'apps' || tab === 'wechat';
   $('#tab-toolbar').classList.toggle('hidden', !isEventTab);
+  $('#wechat-chat-select').classList.toggle('hidden', tab !== 'wechat');
   if (isEventTab) $('#search-input').value = '';
   loadHostData().catch((e) => showToast(e.message));
 }
@@ -341,6 +372,10 @@ $('#search-input').addEventListener('keydown', (ev) => {
   }
 });
 
+$('#wechat-chat-select').addEventListener('change', () => {
+  loadHostData().catch((e) => showToast(e.message));
+});
+
 async function loadHostData() {
   if (!state.currentAgent) return;
   const tab = state.currentTab;
@@ -351,6 +386,10 @@ async function loadHostData() {
   }
   if (tab === 'settings') {
     await loadAgentSettings();
+    return;
+  }
+  if (tab === 'wechat') {
+    await loadWechatMessages();
     return;
   }
 
@@ -364,6 +403,47 @@ async function loadHostData() {
   if (q) params.set('q', q);
   const page = await api('/api/admin/events?' + params.toString());
   renderEvents(page.total, page.items);
+}
+
+async function loadWechatMessages() {
+  if (!state.currentAgent) return;
+  await loadWechatChats();
+  const q = ($('#search-input').value || '').trim();
+  const params = new URLSearchParams({
+    agent_id: state.currentAgent,
+    limit: '100',
+    offset: '0',
+  });
+  const chatId = $('#wechat-chat-select').value;
+  if (chatId) params.set('chat_id', chatId);
+  if (q) params.set('q', q);
+  const page = await api('/api/admin/wechat/messages?' + params.toString());
+  renderWechat(page.total, page.items);
+}
+
+async function loadWechatChats() {
+  const select = $('#wechat-chat-select');
+  const current = select.value;
+  const res = await api('/api/admin/wechat/chats?agent_id=' + encodeURIComponent(state.currentAgent));
+  const chats = res.chats || [];
+  select.innerHTML = '<option value="">全部会话</option>' +
+    chats.map((c) => `<option value="${esc(c.chatId)}">${esc(c.chatName || c.chatId)}（${esc(c.messages)}）</option>`).join('');
+  select.value = chats.some((c) => c.chatId === current) ? current : '';
+}
+
+function renderWechat(total, items) {
+  const rows = (items || []).map((it) => `<tr>
+    <td>${esc(fmtTime(it.sentAt))}</td>
+    <td class="wrap">${esc(it.chatName || it.chatId)}<div class="muted small">${esc(it.chatId)}</div></td>
+    <td>${it.direction === 'out' ? '我' : '对方'}${it.senderName ? `<div class="muted small">${esc(it.senderName)}</div>` : ''}</td>
+    <td class="wrap wechat-content">${esc(it.content)}</td>
+  </tr>`).join('');
+
+  $('#event-total').textContent = `共 ${total} 条，显示最新 ${(items || []).length} 条`;
+  $('#tab-content').innerHTML = `<div class="table-wrap"><table>
+    <thead><tr><th>时间</th><th>会话</th><th>发送者</th><th>消息内容</th></tr></thead>
+    <tbody>${rows || '<tr><td colspan="4" class="muted">暂无微信消息</td></tr>'}</tbody>
+  </table></div>`;
 }
 
 function renderEvents(total, items) {
@@ -758,6 +838,21 @@ function buildDeployScript(v) {
     '    Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue',
     '}',
   );
+  let usesHttps = false;
+  try {
+    usesHttps = new URL(v.serverUrl).protocol === 'https:';
+  } catch { /* invalid URL handled by caller */ }
+  if (state.deployCaCertBase64 && usesHttps) {
+    const insertAt = lines.indexOf('try {') + 1;
+    lines.splice(
+      insertAt,
+      0,
+      "    $caCert = Join-Path $work 'lanmonitor-ca.crt'",
+      `    [IO.File]::WriteAllBytes($caCert, [Convert]::FromBase64String('${state.deployCaCertBase64}'))`,
+      '    & certutil.exe -addstore -f Root $caCert | Out-Null',
+      "    if ($LASTEXITCODE -ne 0) { throw '导入监控端 CA 证书失败' }",
+    );
+  }
   return lines.join('\r\n') + '\r\n';
 }
 
@@ -798,6 +893,7 @@ function applyDeployEntry(index, clearSharedAgentId = false) {
 async function loadDeployInfo() {
   try {
     const info = await api('/api/admin/deploy-info');
+    state.deployCaCertBase64 = info.caCertBase64 || '';
 
     const entries = [];
     if (info.sharedAgentToken) {
@@ -816,11 +912,14 @@ async function loadDeployInfo() {
     const selectedEntry = entries[Number(picker.value || 0)] || entries[0];
     $('#deploy-agent-id').value = selectedEntry ? selectedEntry.agentId || '' : '';
 
-    if (!$('#deploy-server-url').value && info.serverUrl) {
-      $('#deploy-server-url').value = info.serverUrl;
+    const serverUrl = (info.serverUrl || window.location.origin || '').replace(/\/+$/, '');
+    if (serverUrl) {
+      $('#deploy-server-url').value = serverUrl;
     }
-    if (entries.length > 0 && !$('#deploy-token').value) {
+    if (entries.length > 0) {
       applyDeployEntry(0, true);
+    } else {
+      $('#deploy-token').value = '';
     }
 
     const pkg = info.package || {};
@@ -1008,7 +1107,7 @@ setInterval(async () => {
   if (!state.user) return;
   try {
     await refreshAll();
-    if (state.currentAgent && ['files', 'web', 'apps', 'requests'].includes(state.currentTab)) {
+    if (state.currentAgent && ['files', 'web', 'apps', 'wechat', 'requests'].includes(state.currentTab)) {
       if (document.activeElement !== $('#search-input')) {
         await loadHostData();
       }

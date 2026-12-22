@@ -10,6 +10,8 @@ internal static class Program
         var serviceMode = args.Contains("--service", StringComparer.OrdinalIgnoreCase);
         var collectOnce = args.Contains("--collect-once", StringComparer.OrdinalIgnoreCase);
         var reportOnce = args.Contains("--report-once", StringComparer.OrdinalIgnoreCase);
+        var captureWeChatKey = args.Contains("--wechat-capture-key", StringComparer.OrdinalIgnoreCase);
+        var protectConfig = args.Contains("--protect-config", StringComparer.OrdinalIgnoreCase);
 
         var samplerInbox = GetArgValue(args, "--app-sampler");
         if (!string.IsNullOrWhiteSpace(samplerInbox))
@@ -29,6 +31,21 @@ internal static class Program
             return 2;
         }
 
+        if (protectConfig)
+        {
+            try
+            {
+                ConfigLoader.ProtectInPlace(configPath);
+                Console.WriteLine("config secrets protected");
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("Failed to protect config: " + ex.Message);
+                return 2;
+            }
+        }
+
         AgentOptions options;
         try
         {
@@ -43,9 +60,36 @@ internal static class Program
         var dataDir = options.EffectiveDataDir;
         Directory.CreateDirectory(dataDir);
         AgentLog.Init(Path.Combine(dataDir, "logs"));
+        AgentLog.ConfigureRedaction(options);
 
         var store = new EventStore(Path.Combine(dataDir, "events.db"));
         var runner = new AgentRunner(options, store);
+
+        if (captureWeChatKey)
+        {
+            using var captureCts = new CancellationTokenSource();
+            var timeoutArg = GetArgValue(args, "--wechat-capture-timeout");
+            if (int.TryParse(timeoutArg, out var timeoutSeconds) && timeoutSeconds > 0)
+            {
+                captureCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+            }
+
+            var captured = await runner.WeChatKeyCapture.CaptureUntilValidAsync(captureCts.Token);
+            Console.WriteLine(
+                captured
+                    ? "wechat master key captured and saved"
+                    : "wechat master key capture timed out or failed");
+            return captured ? 0 : 1;
+        }
+
+        if (args.Contains("--wechat-once", StringComparer.OrdinalIgnoreCase))
+        {
+            var collected = await runner.WeChat.CollectOnceAsync(CancellationToken.None);
+            var uploaded = await runner.WeChat.UploadOnceAsync(CancellationToken.None);
+            Console.WriteLine(
+                $"wechat: collected={collected}, upload={(uploaded ? "ok" : "failed")}");
+            return uploaded ? 0 : 1;
+        }
 
         if (collectOnce || reportOnce)
         {

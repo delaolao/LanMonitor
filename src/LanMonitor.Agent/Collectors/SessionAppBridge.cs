@@ -17,14 +17,19 @@ public sealed class SessionAppBridge
     private const uint TokenAllAccess = 0xF01FF;
     private const int SecurityImpersonation = 2;
     private const int TokenPrimary = 1;
+    private const int TokenUser = 1;
+    private const int JobObjectExtendedLimitInformation = 9;
+    private const uint JobObjectLimitKillOnJobClose = 0x2000;
     private const uint CreateUnicodeEnvironment = 0x00000400;
     private const uint CreateNoWindow = 0x08000000;
+    private const uint CreateSuspended = 0x00000004;
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(10);
 
     private readonly AgentOptions _options;
     private readonly EventStore _store;
     private readonly Dictionary<int, IntPtr> _helpers = new();
     private readonly Dictionary<int, DateTime> _lastLaunch = new();
+    private IntPtr _helperJob;
 
     public SessionAppBridge(AgentOptions options, EventStore store)
     {
@@ -65,6 +70,10 @@ public sealed class SessionAppBridge
             AgentLog.Warn("create session-inbox failed: " + ex.Message);
             return;
         }
+
+        EnsureInboxRootAcl(inboxDir);
+        EnsureHelperJob();
+        TerminateLegacyHelpers();
 
         while (!ct.IsCancellationRequested)
         {
@@ -117,6 +126,12 @@ public sealed class SessionAppBridge
 
             _helpers.Clear();
         }
+
+        if (_helperJob != IntPtr.Zero)
+        {
+            CloseHandle(_helperJob);
+            _helperJob = IntPtr.Zero;
+        }
     }
 
     private void ManageSessions(string inboxDir)
@@ -130,6 +145,7 @@ public sealed class SessionAppBridge
             {
                 if (!active.Contains(sessionId))
                 {
+                    TerminateProcess(_helpers[sessionId], 0);
                     CloseHandle(_helpers[sessionId]);
                     _helpers.Remove(sessionId);
                     _lastLaunch.Remove(sessionId);
@@ -158,13 +174,19 @@ public sealed class SessionAppBridge
                 }
 
                 _lastLaunch[sessionId] = now;
-                if (IsSamplerLockHeld(inboxDir, sessionId))
+                var sessionInbox = GetSessionInboxDir(inboxDir, sessionId);
+                if (sessionInbox is null)
+                {
+                    continue;
+                }
+
+                if (IsSamplerLockHeld(sessionInbox, sessionId))
                 {
                     // 已有助手在运行（例如服务重启前启动的），继续由它采样
                     continue;
                 }
 
-                if (TryLaunchHelper(sessionId, inboxDir, out var hProcess))
+                if (TryLaunchHelper(sessionId, sessionInbox, out var hProcess))
                 {
                     _helpers[sessionId] = hProcess;
                 }
@@ -186,6 +208,312 @@ public sealed class SessionAppBridge
         catch (IOException)
         {
             return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string? GetSessionInboxDir(string inboxRoot, int sessionId)
+    {
+        if (!WTSQueryUserToken((uint)sessionId, out var userToken))
+        {
+            return null;
+        }
+
+        try
+        {
+            GetTokenInformation(userToken, TokenUser, IntPtr.Zero, 0, out var size);
+            if (size <= 0)
+            {
+                return null;
+            }
+
+            var buffer = Marshal.AllocHGlobal(size);
+            try
+            {
+                if (!GetTokenInformation(userToken, TokenUser, buffer, size, out _))
+                {
+                    return null;
+                }
+
+                var sid = Marshal.ReadIntPtr(buffer);
+                if (sid == IntPtr.Zero || !ConvertSidToStringSidW(sid, out var sidStringPtr))
+                {
+                    return null;
+                }
+
+                string sidString;
+                try
+                {
+                    sidString = Marshal.PtrToStringUni(sidStringPtr) ?? "";
+                }
+                finally
+                {
+                    LocalFree(sidStringPtr);
+                }
+
+                if (sidString.Length == 0)
+                {
+                    return null;
+                }
+
+                var dir = Path.Combine(inboxRoot, "user-" + sidString);
+                if (!Directory.Exists(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                    if (!SetSessionDirAcl(dir, sidString))
+                    {
+                        AgentLog.Warn("set session inbox ACL failed for session " + sessionId);
+                        return null;
+                    }
+                }
+
+                return dir;
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+        catch (Exception ex)
+        {
+            AgentLog.Warn("resolve session inbox failed: " + ex.Message);
+            return null;
+        }
+        finally
+        {
+            CloseHandle(userToken);
+        }
+    }
+
+    private static void EnsureInboxRootAcl(string inboxRoot)
+    {
+        RunIcacls(
+            inboxRoot,
+            "/inheritance:r",
+            "/remove",
+            "*S-1-5-11",
+            "/grant:r",
+            "*S-1-5-18:(OI)(CI)F",
+            "*S-1-5-32-544:(OI)(CI)F",
+            "*S-1-5-11:(X)");
+    }
+
+    private void EnsureHelperJob()
+    {
+        if (_helperJob != IntPtr.Zero)
+        {
+            return;
+        }
+
+        var job = CreateJobObject(IntPtr.Zero, null);
+        if (job == IntPtr.Zero)
+        {
+            AgentLog.Warn("create helper job object failed: " + Marshal.GetLastWin32Error());
+            return;
+        }
+
+        var information = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+        information.BasicLimitInformation.LimitFlags = JobObjectLimitKillOnJobClose;
+        if (!SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                ref information,
+                (uint)Marshal.SizeOf<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()))
+        {
+            AgentLog.Warn("configure helper job object failed: " + Marshal.GetLastWin32Error());
+            CloseHandle(job);
+            return;
+        }
+
+        _helperJob = job;
+        AgentLog.Info("app sampler helper job object created (kill-on-close)");
+    }
+
+    private void TerminateLegacyHelpers()
+    {
+        try
+        {
+            var exePath = Environment.ProcessPath;
+            if (string.IsNullOrWhiteSpace(exePath))
+            {
+                return;
+            }
+
+            var exeName = Path.GetFileNameWithoutExtension(exePath);
+            var currentId = Environment.ProcessId;
+            var currentStart = DateTime.MinValue;
+            try
+            {
+                using var current = Process.GetCurrentProcess();
+                currentStart = current.StartTime;
+            }
+            catch
+            {
+                currentStart = DateTime.MinValue;
+            }
+
+            foreach (var process in Process.GetProcessesByName(exeName))
+            {
+                try
+                {
+                    if (process.Id == currentId || process.SessionId == 0)
+                    {
+                        continue;
+                    }
+
+                    DateTime started;
+                    try
+                    {
+                        started = process.StartTime;
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+
+                    if (currentStart != DateTime.MinValue && started >= currentStart)
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        var processPath = process.MainModule?.FileName;
+                        if (!string.IsNullOrWhiteSpace(processPath) &&
+                            !string.Equals(processPath, exePath, StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+                    }
+                    catch
+                    {
+                        // 无法读取路径时按可执行文件名与启动时间判断
+                    }
+
+                    var commandLine = TryGetProcessCommandLine(process.Id);
+                    if (string.IsNullOrEmpty(commandLine) ||
+                        commandLine.IndexOf("--app-sampler", StringComparison.OrdinalIgnoreCase) < 0)
+                    {
+                        continue;
+                    }
+
+                    TerminateProcess(process.Handle, 0);
+                    AgentLog.Info(
+                        $"terminated legacy app sampler helper pid={process.Id} session={process.SessionId}");
+                }
+                catch
+                {
+                    // ignore per-process errors
+                }
+                finally
+                {
+                    process.Dispose();
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            AgentLog.Warn("legacy helper cleanup failed: " + ex.Message);
+        }
+    }
+
+    private static string? TryGetProcessCommandLine(int processId)
+    {
+        const int processCommandLineInformation = 60;
+        const uint processQueryLimitedInformation = 0x1000;
+        var handle = OpenProcess(processQueryLimitedInformation, false, processId);
+        if (handle == IntPtr.Zero)
+        {
+            return null;
+        }
+
+        try
+        {
+            var size = 1024;
+            for (var attempt = 0; attempt < 4; attempt++)
+            {
+                var buffer = Marshal.AllocHGlobal(size);
+                try
+                {
+                    var status = NtQueryInformationProcess(
+                        handle,
+                        processCommandLineInformation,
+                        buffer,
+                        size,
+                        out var required);
+                    if (status == 0)
+                    {
+                        var length = Marshal.ReadInt16(buffer, 0);
+                        var textPointer = Marshal.ReadIntPtr(buffer, 8);
+                        if (length <= 0 || textPointer == IntPtr.Zero)
+                        {
+                            return string.Empty;
+                        }
+
+                        return Marshal.PtrToStringUni(textPointer, length / 2) ?? string.Empty;
+                    }
+
+                    if (status == unchecked((int)0xC0000004) ||
+                        status == unchecked((int)0xC0000023) ||
+                        status == unchecked((int)0x80000005))
+                    {
+                        size = required > size ? required : size * 2;
+                        continue;
+                    }
+
+                    return null;
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(buffer);
+                }
+            }
+        }
+        finally
+        {
+            CloseHandle(handle);
+        }
+
+        return null;
+    }
+
+    private static bool SetSessionDirAcl(string dir, string userSid)
+    {
+        return RunIcacls(
+            dir,
+            "/inheritance:r",
+            "/grant:r",
+            "*S-1-5-18:(OI)(CI)F",
+            "*S-1-5-32-544:(OI)(CI)F",
+            "*" + userSid + ":(OI)(CI)M");
+    }
+
+    private static bool RunIcacls(string path, params string[] args)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = "icacls.exe",
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            psi.ArgumentList.Add(path);
+            foreach (var arg in args)
+            {
+                psi.ArgumentList.Add(arg);
+            }
+
+            using var proc = Process.Start(psi);
+            if (proc is null || !proc.WaitForExit(10000))
+            {
+                return false;
+            }
+
+            return proc.ExitCode == 0;
         }
         catch
         {
@@ -224,6 +552,17 @@ public sealed class SessionAppBridge
     private bool TryLaunchHelper(int sessionId, string inboxDir, out IntPtr hProcess)
     {
         hProcess = IntPtr.Zero;
+        if (_helperJob == IntPtr.Zero)
+        {
+            EnsureHelperJob();
+        }
+
+        if (_helperJob == IntPtr.Zero)
+        {
+            AgentLog.Warn("app sampler helper job unavailable; refusing to launch helper");
+            return false;
+        }
+
         IntPtr userToken = IntPtr.Zero;
         IntPtr primaryToken = IntPtr.Zero;
         IntPtr env = IntPtr.Zero;
@@ -273,7 +612,7 @@ public sealed class SessionAppBridge
                 IntPtr.Zero,
                 IntPtr.Zero,
                 false,
-                CreateUnicodeEnvironment | CreateNoWindow,
+                CreateUnicodeEnvironment | CreateNoWindow | CreateSuspended,
                 env,
                 null,
                 ref si,
@@ -281,6 +620,26 @@ public sealed class SessionAppBridge
             if (!ok)
             {
                 AgentLog.Warn($"CreateProcessAsUser failed for session {sessionId}: {Marshal.GetLastWin32Error()}");
+                return false;
+            }
+
+            if (!AssignProcessToJobObject(_helperJob, pi.hProcess))
+            {
+                var error = Marshal.GetLastWin32Error();
+                AgentLog.Warn($"assign helper to job failed for session {sessionId}: {error}");
+                TerminateProcess(pi.hProcess, 1);
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
+                return false;
+            }
+
+            if (ResumeThread(pi.hThread) == uint.MaxValue)
+            {
+                var error = Marshal.GetLastWin32Error();
+                AgentLog.Warn($"resume helper failed for session {sessionId}: {error}");
+                TerminateProcess(pi.hProcess, 1);
+                CloseHandle(pi.hThread);
+                CloseHandle(pi.hProcess);
                 return false;
             }
 
@@ -323,7 +682,7 @@ public sealed class SessionAppBridge
         string[] files;
         try
         {
-            files = Directory.GetFiles(inboxDir, "*.jsonl");
+            files = Directory.GetFiles(inboxDir, "*.jsonl", SearchOption.AllDirectories);
         }
         catch
         {
@@ -392,6 +751,42 @@ public sealed class SessionAppBridge
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    private struct JOBOBJECT_BASIC_LIMIT_INFORMATION
+    {
+        public long PerProcessUserTimeLimit;
+        public long PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize;
+        public UIntPtr MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass;
+        public uint SchedulingClass;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IO_COUNTERS
+    {
+        public ulong ReadOperationCount;
+        public ulong WriteOperationCount;
+        public ulong OtherOperationCount;
+        public ulong ReadTransferCount;
+        public ulong WriteTransferCount;
+        public ulong OtherTransferCount;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+    {
+        public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+        public IO_COUNTERS IoInfo;
+        public UIntPtr ProcessMemoryLimit;
+        public UIntPtr JobMemoryLimit;
+        public UIntPtr PeakProcessMemoryUsed;
+        public UIntPtr PeakJobMemoryUsed;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     private struct STARTUPINFOW
     {
         public int cb;
@@ -435,6 +830,12 @@ public sealed class SessionAppBridge
     [DllImport("advapi32.dll", SetLastError = true)]
     private static extern bool DuplicateTokenEx(IntPtr hExistingToken, uint dwDesiredAccess, IntPtr lpTokenAttributes, int impersonationLevel, int tokenType, out IntPtr phNewToken);
 
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool GetTokenInformation(IntPtr hToken, int tokenInformationClass, IntPtr tokenInformation, int tokenInformationLength, out int returnLength);
+
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool ConvertSidToStringSidW(IntPtr sid, out IntPtr stringSid);
+
     [DllImport("userenv.dll", SetLastError = true)]
     private static extern bool CreateEnvironmentBlock(out IntPtr lpEnvironment, IntPtr hToken, bool bInherit);
 
@@ -447,8 +848,38 @@ public sealed class SessionAppBridge
     [DllImport("kernel32.dll")]
     private static extern bool CloseHandle(IntPtr hObject);
 
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr CreateJobObject(IntPtr lpJobAttributes, string? lpName);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetInformationJobObject(
+        IntPtr hJob,
+        int infoClass,
+        ref JOBOBJECT_EXTENDED_LIMIT_INFORMATION info,
+        uint length);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr LocalFree(IntPtr hMem);
+
     [DllImport("kernel32.dll")]
     private static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, int dwProcessId);
+
+    [DllImport("ntdll.dll")]
+    private static extern int NtQueryInformationProcess(
+        IntPtr processHandle,
+        int processInformationClass,
+        IntPtr processInformation,
+        int processInformationLength,
+        out int returnLength);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint ResumeThread(IntPtr hThread);
 
     [DllImport("kernel32.dll")]
     private static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);

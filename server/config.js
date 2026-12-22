@@ -67,6 +67,18 @@ export function loadConfig(configPath) {
     typeof s.DatabasePath === 'string' && s.DatabasePath.trim()
       ? path.resolve(configDir, s.DatabasePath.trim())
       : defaultDatabasePath();
+  const tlsCert =
+    typeof s.TlsCert === 'string' && s.TlsCert.trim()
+      ? path.resolve(configDir, s.TlsCert.trim())
+      : '';
+  const tlsKey =
+    typeof s.TlsKey === 'string' && s.TlsKey.trim()
+      ? path.resolve(configDir, s.TlsKey.trim())
+      : '';
+  const tlsCaCert =
+    typeof s.TlsCaCert === 'string' && s.TlsCaCert.trim()
+      ? path.resolve(configDir, s.TlsCaCert.trim())
+      : '';
   const agentPackageCandidates = [];
   if (typeof s.AgentPackagePath === 'string' && s.AgentPackagePath.trim()) {
     agentPackageCandidates.push(path.resolve(configDir, s.AgentPackagePath.trim()));
@@ -90,5 +102,8 @@ export function loadConfig(configPath) {
     maxChunkBytes: num(s.MaxChunkBytes, 4 * 1024 * 1024),
     maxReportBytes: num(s.MaxReportBytes, 16 * 1024 * 1024),
     agentPackageCandidates,
+    tlsCert,
+    tlsKey,
+    tlsCaCert,
   };
 }

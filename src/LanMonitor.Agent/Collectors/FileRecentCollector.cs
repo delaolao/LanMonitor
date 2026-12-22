@@ -11,6 +11,8 @@ namespace LanMonitor.Agent.Collectors;
 /// </summary>
 public sealed class FileRecentCollector
 {
+    private readonly Dictionary<string, (long Length, long LastWriteTicks)> _processed = new(StringComparer.OrdinalIgnoreCase);
+
     public IReadOnlyList<FileEvent> Collect(DateTime sinceUtc)
     {
         var events = new List<FileEvent>();
@@ -36,7 +38,15 @@ public sealed class FileRecentCollector
                             continue;
                         }
 
+                        if (_processed.TryGetValue(lnk, out var seen) &&
+                            seen.Length == info.Length &&
+                            seen.LastWriteTicks == info.LastWriteTimeUtc.Ticks)
+                        {
+                            continue;
+                        }
+
                         var target = TryReadTargetPath(lnk);
+                        _processed[lnk] = (info.Length, info.LastWriteTimeUtc.Ticks);
                         if (string.IsNullOrWhiteSpace(target) || !Path.IsPathFullyQualified(target))
                         {
                             continue;

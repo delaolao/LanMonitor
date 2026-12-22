@@ -12,6 +12,7 @@ public sealed class WebHistoryCollector
 {
     private const long WebKitEpochTicks = 504911232000000000L; // 1601-01-01
     private const int MaxRowsPerProfile = 5000;
+    private readonly Dictionary<string, string> _fingerprints = new(StringComparer.OrdinalIgnoreCase);
 
     public IReadOnlyList<WebEvent> Collect(DateTime sinceUtc)
     {
@@ -32,7 +33,7 @@ public sealed class WebHistoryCollector
         return results;
     }
 
-    private static void CollectChromium(List<WebEvent> results, string browser, string userDataDir, DateTime sinceUtc)
+    private void CollectChromium(List<WebEvent> results, string browser, string userDataDir, DateTime sinceUtc)
     {
         if (!Directory.Exists(userDataDir))
         {
@@ -63,9 +64,22 @@ public sealed class WebHistoryCollector
                 continue;
             }
 
+            var signature = GetDatabaseSignature(historyPath);
+            if (signature is not null &&
+                _fingerprints.TryGetValue(historyPath, out var previous) &&
+                previous == signature)
+            {
+                continue;
+            }
+
             try
             {
                 results.AddRange(ReadChromiumHistory(browser, profileName, historyPath, sinceUtc));
+                var after = GetDatabaseSignature(historyPath);
+                if (after is not null)
+                {
+                    _fingerprints[historyPath] = after;
+                }
             }
             catch
             {
@@ -121,7 +135,7 @@ public sealed class WebHistoryCollector
         return list;
     }
 
-    private static void CollectFirefox(List<WebEvent> results, string profilesDir, DateTime sinceUtc)
+    private void CollectFirefox(List<WebEvent> results, string profilesDir, DateTime sinceUtc)
     {
         if (!Directory.Exists(profilesDir))
         {
@@ -147,9 +161,22 @@ public sealed class WebHistoryCollector
                 continue;
             }
 
+            var signature = GetDatabaseSignature(dbPath);
+            if (signature is not null &&
+                _fingerprints.TryGetValue(dbPath, out var previous) &&
+                previous == signature)
+            {
+                continue;
+            }
+
             try
             {
                 results.AddRange(ReadFirefoxHistory(profileName, dbPath, sinceUtc));
+                var after = GetDatabaseSignature(dbPath);
+                if (after is not null)
+                {
+                    _fingerprints[dbPath] = after;
+                }
             }
             catch
             {
@@ -331,5 +358,38 @@ public sealed class WebHistoryCollector
         }
 
         return value[..max];
+    }
+
+    private static string? GetDatabaseSignature(string dbPath)
+    {
+        try
+        {
+            var builder = new System.Text.StringBuilder();
+            foreach (var suffix in new[] { "", "-wal", "-journal" })
+            {
+                var info = new FileInfo(dbPath + suffix);
+                if (info.Exists)
+                {
+                    builder.Append(suffix)
+                        .Append(':')
+                        .Append(info.Length)
+                        .Append(':')
+                        .Append(info.LastWriteTimeUtc.Ticks)
+                        .Append(':')
+                        .Append(info.CreationTimeUtc.Ticks)
+                        .Append(';');
+                }
+                else
+                {
+                    builder.Append(suffix).Append(":-;");
+                }
+            }
+
+            return builder.ToString();
+        }
+        catch
+        {
+            return null;
+        }
     }
 }

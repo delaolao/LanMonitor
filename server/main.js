@@ -1,10 +1,11 @@
 import http from 'node:http';
+import https from 'node:https';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { loadConfig, resolveConfigPath } from './config.js';
-import { Store } from './store.js';
+import { Store, isoNow } from './store.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -55,7 +56,52 @@ try {
   process.exit(2);
 }
 
-const listenPort = Number(listenUrl.port || 80);
+if (listenUrl.protocol !== 'http:' && listenUrl.protocol !== 'https:') {
+  console.error(`Server:ListenUrl must use http:// or https://, got ${listenUrl.protocol}`);
+  process.exit(2);
+}
+if (Boolean(cfg.tlsCert) !== Boolean(cfg.tlsKey)) {
+  console.error('TlsCert and TlsKey must be configured together.');
+  process.exit(2);
+}
+const tlsConfigured = Boolean(cfg.tlsCert && cfg.tlsKey);
+if (listenUrl.protocol === 'https:' && !tlsConfigured) {
+  console.error('Server:ListenUrl is https:// but TlsCert/TlsKey are not configured.');
+  process.exit(2);
+}
+if (listenUrl.protocol === 'http:' && tlsConfigured) {
+  console.error('Server:ListenUrl is http:// but TlsCert/TlsKey are configured; use https:// or remove TLS settings.');
+  process.exit(2);
+}
+if (!tlsConfigured && cfg.tlsCaCert) {
+  console.error('TlsCaCert is configured but TLS is not enabled.');
+  process.exit(2);
+}
+
+let httpsOptions = null;
+let caCertBase64 = '';
+if (tlsConfigured) {
+  try {
+    httpsOptions = {
+      cert: fs.readFileSync(cfg.tlsCert),
+      key: fs.readFileSync(cfg.tlsKey),
+      minVersion: 'TLSv1.2',
+    };
+  } catch (err) {
+    console.error('Failed to load TLS certificate/key: ' + err.message);
+    process.exit(2);
+  }
+}
+if (cfg.tlsCaCert) {
+  try {
+    caCertBase64 = fs.readFileSync(cfg.tlsCaCert).toString('base64');
+  } catch (err) {
+    console.error('Failed to load TLS CA certificate for deployment bootstrap: ' + err.message);
+  }
+}
+
+const useTls = Boolean(httpsOptions);
+const listenPort = Number(listenUrl.port || (useTls ? 443 : 80));
 const listenHost = listenUrl.hostname;
 
 const store = new Store(cfg.databasePath);
@@ -137,6 +183,14 @@ function decodeParam(value) {
   }
 }
 
+function clipText(value, maxLength) {
+  if (value === null || value === undefined) {
+    return '';
+  }
+
+  return String(value).slice(0, maxLength);
+}
+
 function getCookie(req, name) {
   const header = req.headers.cookie;
   if (!header) {
@@ -160,6 +214,10 @@ function getCookie(req, name) {
 
 function remoteIp(req) {
   return req.socket.remoteAddress || null;
+}
+
+function cookieSecure(req) {
+  return req.socket && req.socket.encrypted ? '; Secure' : '';
 }
 
 function sendJson(res, status, obj, headers = {}) {
@@ -412,6 +470,64 @@ async function handleAgentApi(req, res, url, method) {
     return;
   }
 
+  if (method === 'POST' && pathname === '/api/v1/wechat/messages') {
+    const agentId = requireAgent(req, res, url);
+    if (!agentId) {
+      return;
+    }
+
+    const body = await readJson(req, cfg.maxReportBytes);
+    if (!body || typeof body !== 'object' || !Array.isArray(body.messages)) {
+      sendJson(res, 400, { error: 'invalid_messages' });
+      return;
+    }
+
+    if (body.messages.length > 500) {
+      sendJson(res, 400, { error: 'too_many_messages' });
+      return;
+    }
+
+    const now = new Date();
+    const rows = [];
+    for (const m of body.messages) {
+      if (!m || typeof m !== 'object') {
+        continue;
+      }
+
+      const chatId = clipText(m.chatId, 200);
+      const content = typeof m.content === 'string' ? m.content : '';
+      const msgUid = clipText(m.msgUid, 200);
+      const sentAtRaw = typeof m.sentAt === 'string' ? m.sentAt.trim() : '';
+      const sentDate = new Date(sentAtRaw);
+      if (!chatId || !content || !msgUid || Number.isNaN(sentDate.getTime())) {
+        continue;
+      }
+
+      rows.push({
+        accountWxid: clipText(m.accountWxid, 100),
+        chatId,
+        chatName: clipText(m.chatName, 200),
+        senderWxid: clipText(m.senderWxid, 100),
+        senderName: clipText(m.senderName, 200),
+        direction: m.direction === 'out' ? 'out' : m.direction === 'in' ? 'in' : '',
+        msgType: Number.isInteger(m.msgType) ? m.msgType : 1,
+        content: content.slice(0, 20000),
+        sentAt: isoNow(sentDate),
+        msgUid,
+      });
+    }
+
+    if (rows.length === 0) {
+      sendJson(res, 400, { error: 'no_valid_messages' });
+      return;
+    }
+
+    store.touchAgent(agentId, remoteIp(req), false, now);
+    const inserted = store.insertWechatMessages(agentId, rows, now);
+    sendJson(res, 200, { ok: true, received: rows.length, inserted });
+    return;
+  }
+
   if (method === 'GET' && pathname === '/api/v1/requests') {
     const agentId = requireAgent(req, res, url);
     if (!agentId) {
@@ -588,7 +704,7 @@ async function handleAdminApi(req, res, url, method) {
     sessions.set(sid, { user: cred.username, expiresAt: Date.now() + ttlMs });
     res.setHeader(
       'Set-Cookie',
-      `${COOKIE_NAME}=${sid}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${Math.floor(ttlMs / 1000)}`,
+      `${COOKIE_NAME}=${sid}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${Math.floor(ttlMs / 1000)}${cookieSecure(req)}`,
     );
     sendJson(res, 200, { ok: true, user: cred.username, customized: cred.stored });
     return;
@@ -602,7 +718,7 @@ async function handleAdminApi(req, res, url, method) {
 
     res.setHeader(
       'Set-Cookie',
-      `${COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`,
+      `${COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${cookieSecure(req)}`,
     );
     sendJson(res, 200, { ok: true });
     return;
@@ -678,7 +794,7 @@ async function handleAdminApi(req, res, url, method) {
     sessions.clear();
     res.setHeader(
       'Set-Cookie',
-      `${COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`,
+      `${COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${cookieSecure(req)}`,
     );
     sendJson(res, 200, { ok: true, user: username, relogin: true });
     return;
@@ -689,7 +805,7 @@ async function handleAdminApi(req, res, url, method) {
     const forwardedProto = String(req.headers['x-forwarded-proto'] || '')
       .split(',')[0]
       .trim();
-    const proto = forwardedProto || 'http';
+    const proto = forwardedProto || (req.socket && req.socket.encrypted ? 'https' : 'http');
     const host = String(req.headers['x-forwarded-host'] || req.headers.host || '127.0.0.1');
     sendJson(
       res,
@@ -697,6 +813,7 @@ async function handleAdminApi(req, res, url, method) {
       {
         serverUrl: `${proto}://${host}`,
         sharedAgentToken: cfg.sharedAgentToken || '',
+        caCertBase64,
         agentTokens: cfg.agentTokens || {},
         package: pkg
           ? { available: true, filename: 'LanMonitor-Agent.zip', size: pkg.size }
@@ -709,6 +826,38 @@ async function handleAdminApi(req, res, url, method) {
 
   if (method === 'GET' && pathname === '/api/admin/overview') {
     sendJson(res, 200, store.getOverview());
+    return;
+  }
+
+  if (method === 'GET' && pathname === '/api/admin/wechat/chats') {
+    const agentId = String(url.searchParams.get('agent_id') || '').trim();
+    if (!agentId) {
+      sendJson(res, 400, { error: 'agent_id_required' });
+      return;
+    }
+
+    sendJson(res, 200, { chats: store.getWechatChats(agentId) });
+    return;
+  }
+
+  if (method === 'GET' && pathname === '/api/admin/wechat/messages') {
+    const agentId = String(url.searchParams.get('agent_id') || '').trim();
+    if (!agentId) {
+      sendJson(res, 400, { error: 'agent_id_required' });
+      return;
+    }
+
+    const chatId = String(url.searchParams.get('chat_id') || '').trim() || null;
+    const q = String(url.searchParams.get('q') || '').trim() || null;
+    const limitRaw = parseIntStrict(url.searchParams.get('limit'));
+    const offsetRaw = parseIntStrict(url.searchParams.get('offset'));
+    const limit = Math.min(200, Math.max(1, limitRaw ?? 100));
+    const offset = Math.max(0, offsetRaw ?? 0);
+    sendJson(
+      res,
+      200,
+      store.getWechatMessages({ agentId, chatId, q, limit, offset }),
+    );
     return;
   }
 
@@ -980,6 +1129,18 @@ async function serveStatic(req, res, pathname) {
 // ---------- HTTP 入口 ----------
 
 async function handleRequest(req, res) {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
+  res.setHeader(
+    'Content-Security-Policy',
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'self'; frame-ancestors 'none'",
+  );
+  if (req.socket && req.socket.encrypted) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+  }
+
   const url = new URL(req.url || '/', 'http://localhost');
   const pathname = url.pathname;
   const method = req.method || 'GET';
@@ -1008,7 +1169,7 @@ async function handleRequest(req, res) {
   res.end();
 }
 
-const server = http.createServer((req, res) => {
+const requestListener = (req, res) => {
   handleRequest(req, res).catch((err) => {
     if (!res.headersSent) {
       if (err && err.statusCode) {
@@ -1025,11 +1186,15 @@ const server = http.createServer((req, res) => {
       }
     }
   });
-});
+};
+
+const server = useTls
+  ? https.createServer(httpsOptions, requestListener)
+  : http.createServer(requestListener);
 
 server.listen(listenPort, listenHost, () => {
   console.log(
-    `[server] listening on http://${listenHost}:${listenPort} (config: ${configPath}, db: ${cfg.databasePath})`,
+    `[server] listening on ${useTls ? 'https' : 'http'}://${listenHost}:${listenPort} (config: ${configPath}, db: ${cfg.databasePath})`,
   );
 });
 

@@ -70,7 +70,9 @@ public sealed class ReporterService
         var agentId = opts.EffectiveAgentId;
         var now = DateTime.UtcNow;
         var since = now - opts.CollectionWindow;
+        var phaseStart = PhaseMetrics.Take();
         var sentAny = false;
+        var batches = 0;
 
         while (!ct.IsCancellationRequested)
         {
@@ -85,18 +87,27 @@ public sealed class ReporterService
             var payload = BuildPayload(agentId, now, since, files, web, apps);
             if (!await PostReportAsync(baseUrl, opts, payload, ct).ConfigureAwait(false))
             {
+                if (sentAny)
+                {
+                    _store.CheckpointWal();
+                }
+
                 return false;
             }
 
-            _store.MarkReported("file_events", files.Select(f => f.Id).ToList());
-            _store.MarkReported("web_events", web.Select(w => w.Id).ToList());
+            // 文件和网页事件上报成功后立即删除本地明细；去重哈希和文件路径哈希仍保留。
+            _store.DeleteFileEvents(files.Select(f => f.Id).ToList());
+            _store.DeleteWebEvents(web.Select(w => w.Id).ToList());
             _store.MarkReported("app_usage", apps.Select(a => a.Id).ToList());
             sentAny = true;
+            batches++;
         }
 
         if (sentAny)
         {
             AgentLog.Info("report sent: " + _store.GetStats());
+            AgentLog.Info(PhaseMetrics.Format("report.cycle", phaseStart, $"batches={batches}"));
+            _store.CheckpointWal();
         }
 
         return true;
